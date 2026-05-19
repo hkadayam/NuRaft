@@ -27,6 +27,8 @@ limitations under the License.
 #include "pp_util.hxx"
 #include "ptr.hxx"
 
+#include <folly/coro/Task.h>
+
 #include <unordered_map>
 
 namespace nuraft {
@@ -49,34 +51,33 @@ public:
     };
 
     /**
-     * Commit the given Raft log.
+     * Commit the given Raft log. Returns a coroutine that resolves on the result buffer; the caller (commit_loop)
+     * suspends the reactor while the implementation performs IO. Implementations that don't need to suspend should
+     * `co_return` immediately. Memory buffer is owned by caller; clone if you need it past the commit.
      *
-     * NOTE:
-     *   Given memory buffer is owned by caller, so that
-     *   commit implementation should clone it if user wants to
-     *   use the memory even after the commit call returns.
-     *
-     *   Here provide a default implementation for facilitating the
-     *   situation when application does not care its implementation.
+     * (Optional default implementation for applications that do not care about commit_ext directly.)
      *
      * @param log_idx Raft log number to commit.
      * @param data Payload of the Raft log.
      * @return Result value of state machine.
      */
-    virtual ptr<buffer> commit(const ulong log_idx,
-                               buffer& data) { return nullptr; }
+    virtual folly::coro::Task<ptr<buffer>> commit(const ulong log_idx,
+                                                  buffer& data) {
+        co_return nullptr;
+    }
 
     /**
-     * (Optional)
-     * Extended version of `commit`, for users want to keep
-     * the data without any extra memory copy.
+     * Extended version of `commit`, for users that want to keep the data without any extra memory copy. Returns a
+     * coroutine; default delegates to `commit`.
      */
-    virtual ptr<buffer> commit_ext(const ext_op_params& params)
-    {   return commit(params.log_idx, *params.data);    }
+    virtual folly::coro::Task<ptr<buffer>> commit_ext(const ext_op_params& params) {
+        co_return co_await commit(params.log_idx, *params.data);
+    }
 
     /**
      * (Optional)
-     * Handler on the commit of a configuration change.
+     * Handler on the commit of a configuration change. Stays synchronous (called from commit_loop via co_run_sync
+     * onto the sidecar sync_executor).
      *
      * @param log_idx Raft log number of the configuration change.
      * @param new_conf New cluster configuration.
@@ -86,9 +87,9 @@ public:
     /**
      * Pre-commit the given Raft log.
      *
-     * Pre-commit is called after appending Raft log,
-     * before getting acks from quorum nodes.
-     * Users can ignore this function if not needed.
+     * Pre-commit is called after appending Raft log, before getting acks from quorum nodes. Users can ignore this
+     * function if not needed. Stays synchronous: it runs on the same thread that drives handle_append_entries (now
+     * Task<>) or handle_cli_req (sync); user implementations must be fast and non-blocking.
      *
      * Same as `commit()`, memory buffer is owned by caller.
      *
@@ -101,8 +102,7 @@ public:
 
     /**
      * (Optional)
-     * Extended version of `pre_commit`, for users want to keep
-     * the data without any extra memory copy.
+     * Extended version of `pre_commit`, for users that want to keep the data without any extra memory copy.
      */
     virtual ptr<buffer> pre_commit_ext(const ext_op_params& params)
     {   return pre_commit(params.log_idx, *params.data);  }

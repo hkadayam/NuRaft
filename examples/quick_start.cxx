@@ -56,7 +56,7 @@ int main(int argc, char** argv) {
     ptr<buffer> log = buffer::alloc(sizeof(int) + msg.size());
     buffer_serializer bs_log(log);
     bs_log.put_str(msg);
-    server->append_entries({log});
+    server->append_entries_ext({log});
 
     // Shutdown.
     launcher.shutdown();

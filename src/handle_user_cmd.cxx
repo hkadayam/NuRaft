@@ -78,10 +78,68 @@ ptr< cmd_result< ptr<buffer> > > raft_server::remove_srv(const int srv_id)
     return send_msg_to_leader(req);
 }
 
-ptr< cmd_result< ptr<buffer> > > raft_server::append_entries
-                                 ( const std::vector< ptr<buffer> >& logs )
-{
-    return append_entries_ext(logs, req_ext_params());
+// Coroutine proposer entry that suspends until commit. Built on top of the sync `append_entries_ext` which produces
+// the cmd_result; we install a when_ready handler that posts a folly::coro::Baton, suspend on the baton, then drain
+// the result fields into an append_result struct.  cmd_result::when_ready already handles the install-after-set
+// race internally (auto-fires the handler if has_result_ is already true at install time — see
+// `include/libnuraft/async.hxx::when_ready`), so the Task<> wrapper does not need an extra has_result_ check.
+folly::coro::Task<append_result>
+raft_server::append_entries(const std::vector<ptr<buffer>>& logs) {
+    ptr<cmd_result<ptr<buffer>>> cr = append_entries_ext(logs, req_ext_params());
+    if (!cr) {
+        co_return rejected_append_result();
+    }
+    if (!cr->get_accepted()) {
+        co_return rejected_append_result(cr->get_result_code());
+    }
+
+    folly::coro::Baton baton;
+    ptr<buffer> result_value;
+    ptr<std::exception> result_err;
+    cmd_result_code result_code = cmd_result_code::OK;
+
+    // handler_type2 gives us the cmd_result reference back so we can pull the result_code in addition to the
+    // value/exception pair.
+    cr->when_ready(
+        cmd_result<ptr<buffer>>::handler_type2(
+            [&result_value, &result_err, &result_code, &baton]
+            (cmd_result<ptr<buffer>, ptr<std::exception>>& self_cr,
+             ptr<std::exception>& err) {
+                result_value = self_cr.get();
+                result_err = err;
+                result_code = self_cr.get_result_code();
+                baton.post();
+            }
+        )
+    );
+    co_await baton;
+
+    append_result r;
+    r.accepted = true;
+    r.committed = (result_err == nullptr);
+    r.value = result_value;
+    r.code = result_code;
+    r.err = result_err;
+    co_return r;
+}
+
+// Accept-only variant: returns as soon as the leader's accept gate decision is known.  Leader-side accept is
+// synchronous in `append_entries_ext` (set inside `handle_cli_req`); this wrapper just maps the gate result onto
+// an append_result with committed=false.  No baton, no commit wait.
+folly::coro::Task<append_result>
+raft_server::append_entries_async(const std::vector<ptr<buffer>>& logs) {
+    ptr<cmd_result<ptr<buffer>>> cr = append_entries_ext(logs, req_ext_params());
+    if (!cr) {
+        co_return rejected_append_result();
+    }
+    if (!cr->get_accepted()) {
+        co_return rejected_append_result(cr->get_result_code());
+    }
+    append_result r;
+    r.accepted = true;
+    r.committed = false;
+    r.code = cr->get_result_code();
+    co_return r;
 }
 
 ptr< cmd_result< ptr<buffer> > > raft_server::append_entries_ext
@@ -181,7 +239,23 @@ ptr< cmd_result< ptr<buffer> > > raft_server::send_msg_to_leader
     }
 
     if (leader_id == id_) {
-        ptr<resp_msg> resp = process_req(*req, ext_params);
+        // Local-leader path. send_msg_to_leader is reached from public APIs (add_srv / remove_srv /
+        // flip_learner_flag / the legacy append_entries) — none of which are append_entries_request type. We
+        // therefore never see the only co_await branch in process_req (the one for AE), so we can dispatch by
+        // msg type directly and call the underlying sync handlers without driving a coroutine. Routes:
+        //   - client_request                  → handle_cli_req_prelock
+        //   - add_server_request /
+        //     remove_server_request /
+        //     other extended requests         → handle_ext_msg (matches process_req's else-branch)
+        ptr<resp_msg> resp;
+        if (req->get_type() == msg_type::client_request) {
+            resp = handle_cli_req_prelock(*req, ext_params);
+        } else {
+            // Other msg types route to handle_ext_msg under lock_ (mirrors process_req's recur_lock + else
+            // branch). The guard local is the unique_lock<recursive_mutex> handle_ext_msg expects.
+            recur_lock(lock_);
+            resp = handle_ext_msg(*req, guard);
+        }
         if (!resp) {
             p_in("server returns null");
             ptr< cmd_result< ptr<buffer> > > ret =

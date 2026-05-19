@@ -12,8 +12,10 @@ option(ADDRESS_SANITIZER "Enable address sanitizer" OFF)
 option(THREAD_SANITIZER "Enable thread sanitizer" OFF)
 option(BUILD_EXAMPLES "Build examples" ON)
 
-if(NOT CMAKE_CXX_STANDARD)
-    set(CMAKE_CXX_STANDARD 11)
+# Coro branch requires C++20 for folly::coro::Task. If a higher standard is requested by a parent project we honor
+# that, but never fall below 20.
+if(NOT CMAKE_CXX_STANDARD OR CMAKE_CXX_STANDARD LESS 20)
+    set(CMAKE_CXX_STANDARD 20)
 endif()
 message(STATUS "C++ Standard: " ${CMAKE_CXX_STANDARD})
 
@@ -188,10 +190,18 @@ else()
     endif()
 endif(WITH_CONAN)
 
+# === Folly (coro branch) ===
+# This branch makes hot-path raft APIs (state_machine::commit_ext, pre_commit_ext;
+# raft_server::handle_append_entries; raft_server::append_entries) return
+# folly::coro::Task<>. Folly is therefore required regardless of build mode.
+# folly::Executor and folly::coro::Baton headers are reached through this target.
+find_package(folly REQUIRED)
+
 set(LIBRARIES
     ${LIBSSL}
     ${LIBCRYPTO}
-    ${LIBBOOST_SYSTEM})
+    ${LIBBOOST_SYSTEM}
+    folly::folly)
 
 # === Compiler flags ===
 option(USE_PTHREAD_EXIT "Call pthread_exit on server threads" OFF)
@@ -323,6 +333,7 @@ set(RAFT_CORE
     ${ROOT_SRC}/launcher.cxx
     ${ROOT_SRC}/log_entry.cxx
     ${ROOT_SRC}/peer.cxx
+    ${ROOT_SRC}/durability_signal.cxx
     ${ROOT_SRC}/raft_server.cxx
     ${ROOT_SRC}/snapshot.cxx
     ${ROOT_SRC}/snapshot_sync_ctx.cxx
@@ -331,7 +342,7 @@ set(RAFT_CORE
     ${ROOT_SRC}/stat_mgr.cxx
 )
 add_library(RAFT_CORE_OBJ OBJECT ${RAFT_CORE})
-target_link_libraries(RAFT_CORE_OBJ ${LIBRARIES})
+target_link_libraries(RAFT_CORE_OBJ PUBLIC ${LIBRARIES})
 
 set(STATIC_LIB_SRC
     $<TARGET_OBJECTS:RAFT_CORE_OBJ>)
@@ -362,8 +373,8 @@ target_include_directories(shared_lib
 
 # if (APPLE)
 # There is no harm in adding libraries; this is required when building with Conan
-target_link_libraries(shared_lib ${LIBRARIES})
-target_link_libraries(static_lib ${LIBRARIES})
+target_link_libraries(shared_lib PUBLIC ${LIBRARIES})
+target_link_libraries(static_lib PUBLIC ${LIBRARIES})
 
 # endif ()
 if(WIN32)

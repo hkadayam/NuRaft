@@ -19,6 +19,7 @@ limitations under the License.
 
 #include "fake_network.hxx"
 #include "raft_functional_common.hxx"
+#include "test_main_executor.hxx"
 
 #include "event_awaiter.hxx"
 
@@ -96,7 +97,13 @@ public:
             init_cb(this);
         }
 
-        raftServer = cs_new<raft_server>(ctx, opt);
+        // Inject the shared test executor so raft_server::start_server can schedule the commit_loop coroutine
+        // (without this, start_server fatal-exits per the coro retrofit).
+        raft_server::init_options opt_with_exec(opt);
+        if (!opt_with_exec.main_executor_) {
+            opt_with_exec.main_executor_ = test_main_executor();
+        }
+        raftServer = cs_new<raft_server>(ctx, opt_with_exec);
     }
 
     /**
@@ -124,7 +131,11 @@ public:
 
         ctx = new context( sMgr, sm, listener, myLog,
                            rpcCliFactory, scheduler, params );
-        raftServer = cs_new<raft_server>(ctx, opt);
+        raft_server::init_options opt_with_exec(opt);
+        if (!opt_with_exec.main_executor_) {
+            opt_with_exec.main_executor_ = test_main_executor();
+        }
+        raftServer = cs_new<raft_server>(ctx, opt_with_exec);
     }
 
     void free() {

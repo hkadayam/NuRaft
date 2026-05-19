@@ -87,7 +87,7 @@ int append_log_in_non_stream(const std::vector<RaftPkg*>& pkgs,
         ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
         msg->put(test_msg);
         ptr< cmd_result< ptr<buffer> > > ret =
-            primary.raftServer->append_entries( {msg} );
+            primary.raftServer->append_entries_ext( {msg} );
 
         CHK_TRUE( ret->get_accepted() );
 
@@ -139,7 +139,7 @@ int append_log_in_stream_without_delivery(const RaftPkg& primary,
         ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
         msg->put(test_msg);
         ptr< cmd_result< ptr<buffer> > > ret =
-            primary.raftServer->append_entries( {msg} );
+            primary.raftServer->append_entries_ext( {msg} );
 
         CHK_TRUE( ret->get_accepted() );
 
@@ -156,7 +156,7 @@ int activate_stream(RaftPkg& primary,
     ptr<buffer> enable_buffer = buffer::alloc(enable_msg.size() + 1);
     enable_buffer->put(enable_msg);
     ptr< cmd_result< ptr<buffer> > > enable_ret =
-        primary.raftServer->append_entries( {enable_buffer} );
+        primary.raftServer->append_entries_ext( {enable_buffer} );
     CHK_TRUE( enable_ret->get_accepted() );
     primary.fNet->execReqResp();
     primary.fNet->execReqResp();
@@ -220,7 +220,7 @@ int stream_basic_function_test() {
         ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
         msg->put(test_msg);
         ptr< cmd_result< ptr<buffer> > > ret =
-            s1.raftServer->append_entries( {msg} );
+            s1.raftServer->append_entries_ext( {msg} );
 
         cmd_result< ptr<buffer> >::handler_type my_handler =
             std::bind( async_handler,

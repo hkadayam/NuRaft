@@ -36,12 +36,13 @@ public:
     dummy_sm() : last_commit_idx_(0) {}
     ~dummy_sm() {}
 
-    ptr<buffer> commit(const ulong log_idx, buffer& data) {
+    folly::coro::Task<ptr<buffer>>
+    commit(const ulong log_idx, buffer& data) override {
         ptr<buffer> ret = buffer::alloc(sizeof(ulong));
         ret->put(log_idx);
         ret->pos(0);
         last_commit_idx_ = log_idx;
-        return ret;
+        co_return ret;
     }
 
     ptr<buffer> pre_commit(const ulong log_idx, buffer& data) {
@@ -301,7 +302,7 @@ int worker_func(TestSuite::ThreadArgs* _args) {
 
         msg->pos(0);
         ptr<raft_result> ret =
-            args->stuff_.raft_instance_->append_entries( {msg} );
+            args->stuff_.raft_instance_->append_entries_ext( {msg} );
         global_lat.addLatency("rep", timer.getTimeUs());
 
         CHK_TRUE( ret->get_accepted() );

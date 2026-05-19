@@ -35,11 +35,12 @@ protected:
      * @param ext_params Extended parameters.
      * @return ptr<resp_msg> Response.
      */
-    static ptr<resp_msg> process_req(raft_server* srv,
-                                     req_msg& req,
-                                     const raft_server::req_ext_params& ext_params =
-                                         raft_server::req_ext_params()) {
-        return srv->process_req(req, ext_params);
+    static folly::coro::Task<ptr<resp_msg>>
+        process_req(raft_server* srv,
+                    req_msg& req,
+                    const raft_server::req_ext_params& ext_params =
+                        raft_server::req_ext_params()) {
+        co_return co_await srv->process_req(req, ext_params);
     }
 };
 

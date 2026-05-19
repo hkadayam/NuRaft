@@ -64,14 +64,15 @@ public:
 
     ~TestSm() {}
 
-    ptr<buffer> commit(const ulong log_idx, buffer& data) {
+    folly::coro::Task<ptr<buffer>>
+    commit(const ulong log_idx, buffer& data) override {
         std::lock_guard<std::mutex> ll(dataLock);
         commits[log_idx] = buffer::copy(data);
 
         ptr<buffer> ret = buffer::alloc(sizeof(ulong));
         buffer_serializer bs(ret);
         bs.put_u64(log_idx);
-        return ret;
+        co_return ret;
     }
 
     void commit_config(const ulong log_idx, ptr<cluster_config>& new_conf) {

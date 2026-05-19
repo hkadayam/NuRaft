@@ -38,6 +38,9 @@ limitations under the License.
 #include "strfmt.hxx"
 #include "tracer.hxx"
 
+#include <folly/coro/Invoke.h>
+#include <folly/coro/Task.h>
+
 #ifdef USE_BOOST_ASIO
     #include <boost/asio.hpp>
     namespace boost { namespace asio {
@@ -760,39 +763,66 @@ private:
         }
 
         // === RAFT server processes the request here. ===
-        ptr<resp_msg> resp = raft_server_handler::process_req(handler_.get(), *req);
-        if (!resp) {
-            p_wn("no response is returned from raft message handler");
+        // raft_server::process_req now returns folly::coro::Task<ptr<resp_msg>>. asio's read handler runs on an
+        // io_service thread that owns the socket — sockets are not thread-safe so the response write MUST happen
+        // back on this same thread. We:
+        //   1. Schedule the process_req coroutine on the raft_server's injected main_executor_ (the coro thread
+        //      pool driving commit_loop and durability waits).
+        //   2. When the Task<> completes on that pool, post the resp-delivery lambda back to this asio io_service
+        //      via asio::post — that resumes on an io_service thread where socket writes are safe.
+        folly::Executor::KeepAlive<> exec = handler_->main_executor();
+        if (!exec) {
+            p_er("session %" PRIu64 ": raft_server has no main_executor_ injected via init_options. "
+                 "asio_service cannot drive coroutine-returning process_req. Set "
+                 "init_options.main_executor_ when constructing the raft_server.",
+                 this->session_id_);
             this->stop();
             return;
         }
 
-        if (resp->has_async_cb()) {
-            // Response will be ready later, setup a callback function
-            // (only for auto-forwarding with `client_request` type
-            //  in async handling mode).
-            ptr< cmd_result< ptr<buffer> > > ret = resp->call_async_cb();
-
-            // WARNING: `self` should be captured to avoid releasing this `rpc_session`.
-            ret->when_ready(
-                [this, self, req, resp]
-                ( cmd_result<ptr<buffer>, ptr<std::exception>>& res,
-                  ptr<std::exception>& exp ) {
-                    resp->set_ctx(res.get());
-                    on_resp_ready(req, resp);
-                    // This is needed to avoid circular reference.
-                    res.reset();
-                }
-            );
-
-        } else {
-            // Response should already be ready when we reach here.
-            if (resp->has_cb()) {
-                // If callback function exists, get new response message.
-                resp = resp->call_cb(resp);
+        auto deliver_resp = [this, self, req](ptr<resp_msg> resp) {
+            if (!resp) {
+                p_wn("no response is returned from raft message handler");
+                this->stop();
+                return;
             }
-            on_resp_ready(req, resp);
-        }
+
+            if (resp->has_async_cb()) {
+                // Response will be ready later, setup a callback function
+                // (only for auto-forwarding with `client_request` type
+                //  in async handling mode).
+                ptr< cmd_result< ptr<buffer> > > ret = resp->call_async_cb();
+
+                // WARNING: `self` should be captured to avoid releasing this `rpc_session`.
+                ret->when_ready(
+                    [this, self, req, resp]
+                    ( cmd_result<ptr<buffer>, ptr<std::exception>>& res,
+                      ptr<std::exception>& exp ) {
+                        resp->set_ctx(res.get());
+                        on_resp_ready(req, resp);
+                        // This is needed to avoid circular reference.
+                        res.reset();
+                    }
+                );
+
+            } else {
+                // Response should already be ready when we reach here.
+                if (resp->has_cb()) {
+                    // If callback function exists, get new response message.
+                    resp = resp->call_cb(resp);
+                }
+                on_resp_ready(req, resp);
+            }
+        };
+
+        folly::coro::co_invoke(
+            [this, self, req, deliver_resp]() -> folly::coro::Task<void> {
+                ptr<resp_msg> resp = co_await
+                    raft_server_handler::process_req(handler_.get(), *req);
+                asio::post(impl_->get_io_svc(),
+                           [deliver_resp, resp]() mutable { deliver_resp(resp); });
+            }
+        ).scheduleOn(exec).start();
 
        } catch (std::exception& ex) {
         p_er( "session %" PRIu64 " failed to process request message "

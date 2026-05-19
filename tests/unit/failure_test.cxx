@@ -64,7 +64,7 @@ int simple_conflict_test() {
         std::string test_msg = "test" + std::to_string(ii);
         ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
         msg->put(test_msg);
-        s1.raftServer->append_entries( {msg} );
+        s1.raftServer->append_entries_ext( {msg} );
     }
 
     for (size_t ii = 0; ii < NUM; ++ii) {
@@ -93,7 +93,7 @@ int simple_conflict_test() {
         std::string test_msg = "more" + std::to_string(ii);
         ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
         msg->put(test_msg);
-        s1.raftServer->append_entries( {msg} );
+        s1.raftServer->append_entries_ext( {msg} );
     }
 
     // Without replication of above messages,
@@ -122,7 +122,7 @@ int simple_conflict_test() {
         std::string test_msg = "diverged" + std::to_string(ii);
         ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
         msg->put(test_msg);
-        s2.raftServer->append_entries( {msg} );
+        s2.raftServer->append_entries_ext( {msg} );
     }
 
     // S1's log index should be greater than S2's log index.
@@ -323,7 +323,7 @@ int force_log_compaction_test() {
         std::string test_msg = "test" + std::to_string(ii);
         ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
         msg->put(test_msg);
-        s1.raftServer->append_entries( {msg} );
+        s1.raftServer->append_entries_ext( {msg} );
     }
 
     // Send it to S2 only.
@@ -398,7 +398,7 @@ int uncommitted_conf_new_leader_test() {
         std::string test_msg = "test" + std::to_string(ii);
         ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
         msg->put(test_msg);
-        s1.raftServer->append_entries( {msg} );
+        s1.raftServer->append_entries_ext( {msg} );
     }
     // Replicate to all.
     for (size_t ii=0; ii<=NUM_APPENDS_1; ++ii) {
@@ -412,7 +412,7 @@ int uncommitted_conf_new_leader_test() {
         std::string test_msg = "test" + std::to_string(ii);
         ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
         msg->put(test_msg);
-        s1.raftServer->append_entries( {msg} );
+        s1.raftServer->append_entries_ext( {msg} );
     }
     // Replicate to S2 and S3 only.
     for (size_t ii=NUM_APPENDS_1; ii<=NUM_APPENDS_2; ++ii) {

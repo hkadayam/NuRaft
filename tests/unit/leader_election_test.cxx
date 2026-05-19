@@ -307,7 +307,7 @@ int leader_election_with_catching_up_server_test() {
         ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
         msg->put(test_msg);
         ptr< cmd_result< ptr<buffer> > > ret =
-            s1.raftServer->append_entries( {msg} );
+            s1.raftServer->append_entries_ext( {msg} );
 
         CHK_TRUE( ret->get_accepted() );
 
@@ -834,7 +834,7 @@ int temporary_leader_test() {
         ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
         msg->put(test_msg);
         ptr< cmd_result< ptr<buffer> > > ret =
-            s1.raftServer->append_entries( {msg} );
+            s1.raftServer->append_entries_ext( {msg} );
 
         CHK_TRUE( ret->get_accepted() );
 

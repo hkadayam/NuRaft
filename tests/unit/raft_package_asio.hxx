@@ -20,6 +20,7 @@ limitations under the License.
 #include "asio_service_options.hxx"
 #include "raft_functional_common.hxx"
 #include "internal_timer.hxx"
+#include "test_main_executor.hxx"
 
 #include "nuraft.hxx"
 
@@ -175,7 +176,11 @@ public:
         params.use_bg_thread_for_snapshot_io_ = use_bg_snapshot_io;
         context* ctx( new context( sMgr, sm, listener, myLog,
                                    rpc_cli_factory, scheduler, params ) );
-        raftServer = cs_new<raft_server>(ctx, opt);
+        raft_server::init_options opt_with_exec(opt);
+        if (!opt_with_exec.main_executor_) {
+            opt_with_exec.main_executor_ = test_main_executor();
+        }
+        raftServer = cs_new<raft_server>(ctx, opt_with_exec);
 
         // Listen.
         asioListener = listener;
@@ -223,7 +228,11 @@ public:
         }
         context* ctx( new context( sMgr, sm, listener, myLog,
                                    rpc_cli_factory, scheduler, params ) );
-        raftServer = cs_new<raft_server>(ctx, opt);
+        raft_server::init_options opt_with_exec(opt);
+        if (!opt_with_exec.main_executor_) {
+            opt_with_exec.main_executor_ = test_main_executor();
+        }
+        raftServer = cs_new<raft_server>(ctx, opt_with_exec);
 
         // Listen.
         asioListener = listener;

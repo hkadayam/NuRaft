@@ -42,7 +42,7 @@ int append_logs(size_t num_appends,
         ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
         msg->put(test_msg);
         ptr< cmd_result< ptr<buffer> > > ret =
-            leader.raftServer->append_entries( {msg} );
+            leader.raftServer->append_entries_ext( {msg} );
         CHK_TRUE( ret->get_accepted() );
         handlers.push_back(ret);
     }
@@ -193,7 +193,7 @@ int initiate_vote_test() {
         ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
         msg->put(test_msg);
         ptr< cmd_result< ptr<buffer> > > ret =
-            s1.raftServer->append_entries( {msg} );
+            s1.raftServer->append_entries_ext( {msg} );
         CHK_TRUE( ret->get_accepted() );
         handlers.push_back(ret);
     }

@@ -20,6 +20,8 @@ limitations under the License.
 
 #include "logger.h"
 
+#include <folly/coro/BlockingWait.h>
+
 #include <cassert>
 
 namespace nuraft {
@@ -95,7 +97,14 @@ void FakeNetwork::listen(ptr<msg_handler>& _handler) {
 }
 
 ptr<resp_msg> FakeNetwork::gotMsg(ptr<req_msg>& msg) {
-    ptr<resp_msg> resp = raft_server_handler::process_req(handler.get(), *msg);
+    // FakeNetwork is the in-process test driver — it steps request/response delivery synchronously from the test
+    // body via execReqResp / delieverReqTo. raft_server::process_req is now a folly::coro::Task<> after the coro
+    // retrofit, but in fake-network mode every suspension point (commit_loop, durability_signal_.wait_until) is
+    // either already past or is satisfied inline by the in-memory log store (last_durable_index() returns the
+    // latest slot immediately when disk_emul_delay is unset). blockingWait synchronously drains the Task<> and
+    // returns the response — this is the test-driver bridge, NOT the production data-plane bridge.
+    ptr<resp_msg> resp = folly::coro::blockingWait(
+        raft_server_handler::process_req(handler.get(), *msg));
     return resp;
 }
 

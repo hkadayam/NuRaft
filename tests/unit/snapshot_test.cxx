@@ -252,7 +252,7 @@ int snapshot_manual_creation_test() {
         ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
         msg->put(test_msg);
         ptr< cmd_result< ptr<buffer> > > ret =
-            s1.raftServer->append_entries( {msg} );
+            s1.raftServer->append_entries_ext( {msg} );
 
         CHK_TRUE( ret->get_accepted() );
 
@@ -373,7 +373,7 @@ int snapshot_creation_index_inversion_test() {
         ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
         msg->put(test_msg);
         ptr< cmd_result< ptr<buffer> > > ret =
-            s1.raftServer->append_entries( {msg} );
+            s1.raftServer->append_entries_ext( {msg} );
 
         CHK_TRUE( ret->get_accepted() );
 
@@ -445,7 +445,7 @@ int snapshot_scheduled_creation_test() {
         ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
         msg->put(test_msg);
         ptr< cmd_result< ptr<buffer> > > ret =
-            s1.raftServer->append_entries( {msg} );
+            s1.raftServer->append_entries_ext( {msg} );
 
         CHK_TRUE( ret->get_accepted() );
 
@@ -478,7 +478,7 @@ int snapshot_scheduled_creation_test() {
         ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
         msg->put(test_msg);
         ptr< cmd_result< ptr<buffer> > > ret =
-            s1.raftServer->append_entries( {msg} );
+            s1.raftServer->append_entries_ext( {msg} );
 
         CHK_TRUE( ret->get_accepted() );
 
@@ -559,7 +559,7 @@ int snapshot_randomized_creation_test() {
         ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
         msg->put(test_msg);
         ptr< cmd_result< ptr<buffer> > > ret =
-            s1.raftServer->append_entries( {msg} );
+            s1.raftServer->append_entries_ext( {msg} );
 
         CHK_TRUE( ret->get_accepted() );
 
@@ -628,7 +628,7 @@ int snapshot_close_for_removed_peer_test() {
         ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
         msg->put(test_msg);
         ptr< cmd_result< ptr<buffer> > > ret =
-            s1.raftServer->append_entries( {msg} );
+            s1.raftServer->append_entries_ext( {msg} );
 
         CHK_TRUE( ret->get_accepted() );
 
@@ -705,7 +705,7 @@ int snapshot_leader_switch_test() {
         ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
         msg->put(test_msg);
         ptr< cmd_result< ptr<buffer> > > ret =
-            s1.raftServer->append_entries( {msg} );
+            s1.raftServer->append_entries_ext( {msg} );
 
         CHK_TRUE( ret->get_accepted() );
 
@@ -794,7 +794,7 @@ int snapshot_leader_switch_test() {
         ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
         msg->put(test_msg);
         ptr< cmd_result< ptr<buffer> > > ret =
-            s2.raftServer->append_entries( {msg} );
+            s2.raftServer->append_entries_ext( {msg} );
 
         CHK_TRUE( ret->get_accepted() );
 

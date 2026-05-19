@@ -109,13 +109,14 @@ public:
         : msg_handler(ctx, opt)
         {}
 
-    ptr<resp_msg> process_req(req_msg& req, const req_ext_params& ext_params) {
+    folly::coro::Task<ptr<resp_msg>>
+    process_req(req_msg& req, const req_ext_params& ext_params) override {
         ptr<resp_msg> resp = cs_new<resp_msg>(state_->get_term(),
                                                 msg_type::append_entries_response,
                                                 id_,
                                                 req.get_src());
         SimpleLogger* ll = stream_stat.server_logger_->getLogger();
-         _log_info(ll, "req log idx: %ld, current resp log idx: %ld", 
+         _log_info(ll, "req log idx: %ld, current resp log idx: %ld",
          req.get_last_log_idx(), stream_stat.resp_log_index_.load());
         if (req.get_last_log_idx() == stream_stat.resp_log_index_.load()) {
             stream_stat.resp_log_index_++;
@@ -133,7 +134,7 @@ public:
         }
 
         stream_stat.req_ea_.invoke();
-        return resp;
+        co_return resp;
     }
 };
 
@@ -187,7 +188,9 @@ public:
         raft_params params;
         context* ctx( new context( s_mgr_, sm_, my_listener_, logger,
                     rpc_cli_factory, scheduler, params ) );
-        const raft_server::init_options& opt = raft_server::init_options();
+        raft_server::init_options opt;
+        // Coro retrofit requires a main_executor_ for commit_loop scheduling; use the shared test executor.
+        opt.main_executor_ = test_main_executor();
         my_msg_handler_ = cs_new<stream_msg_handler>(ctx, opt);
         ptr<msg_handler> handler = my_msg_handler_;
         my_listener_->listen(handler);

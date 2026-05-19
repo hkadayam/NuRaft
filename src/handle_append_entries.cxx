@@ -665,8 +665,12 @@ ptr<req_msg> raft_server::create_append_entries_req(ptr<peer>& pp ,
     return req;
 }
 
-ptr<resp_msg> raft_server::handle_append_entries(req_msg& req)
-{
+folly::coro::Task<ptr<resp_msg>>
+raft_server::handle_append_entries(req_msg& req) {
+    // Follower's hot-path RPC handler.  Returns Task<> so the only blocking point — the durability wait at the end
+    // of the durable-flush phase — becomes a `co_await durability_signal_.wait_until(target)` that frees the reactor
+    // thread until the log-store adapter's durability_observer fires `notify_durable(new_tail)`.
+    // pre_commit_ext stays sync (fast in-memory user code; called below inside this coroutine body).
     ptr<raft_params> params = ctx_->get_params();
     uint64_t time_gap_ms = last_rcvd_append_entries_req_.get_ms();
     last_rcvd_append_entries_req_.reset();
@@ -693,7 +697,7 @@ ptr<resp_msg> raft_server::handle_append_entries(req_msg& req)
              params->heart_beat_interval_ *
                  raft_limits_.full_consensus_follower_limit_);
 
-        return nullptr;
+        co_return nullptr;
     }
 
     bool supp_exp_warning = false;
@@ -749,7 +753,7 @@ ptr<resp_msg> raft_server::handle_append_entries(req_msg& req)
             } else {
                 p_wn("callback function returned response, send it back");
             }
-            return req_resp.resp;
+            co_return req_resp.resp;
 
         } else {
             update_target_priority();
@@ -834,7 +838,7 @@ ptr<resp_msg> raft_server::handle_append_entries(req_msg& req)
         }
         resp->set_next_batch_size_hint_in_bytes(
             state_machine_->get_next_batch_size_hint_in_bytes());
-        return resp;
+        co_return resp;
     }
 
     // --- Now this node is a follower, and given log is okay. ---
@@ -877,7 +881,7 @@ ptr<resp_msg> raft_server::handle_append_entries(req_msg& req)
         // initiaite leader election.
         restart_election_timer();
 
-        return resp;
+        co_return resp;
     }
 
     // Reset timer.
@@ -993,7 +997,7 @@ ptr<resp_msg> raft_server::handle_append_entries(req_msg& req)
             log_idx += 1;
             cnt += 1;
 
-            if (stopping_) return resp;
+            if (stopping_) co_return resp;
         }
         p_db("[after OVWR] log_idx: %" PRIu64 ", count: %zu", log_idx, cnt);
 
@@ -1020,7 +1024,7 @@ ptr<resp_msg> raft_server::handle_append_entries(req_msg& req)
                     ( state_machine::ext_op_params( idx_for_entry, buf ) );
             }
 
-            if (stopping_) return resp;
+            if (stopping_) co_return resp;
         }
 
         // End of batch.
@@ -1028,20 +1032,16 @@ ptr<resp_msg> raft_server::handle_append_entries(req_msg& req)
                                          req.log_entries().size() );
 
         if (params->parallel_log_appending_) {
+            uint64_t target = req.get_last_log_idx() + req.log_entries().size();
             uint64_t last_durable_index = log_store_->last_durable_index();
-            while ( last_durable_index <
-                    req.get_last_log_idx() + req.log_entries().size() ) {
-                // Some logs are not durable yet, wait here and block the thread.
-                p_tr( "durable index %" PRIu64
-                      ", sleep and wait for log appending completion",
-                      last_durable_index );
-                ea_follower_log_append_->wait_ms(params->heart_beat_interval_);
-
-                // --- `notify_log_append_completion` API will wake it up. ---
-
-                ea_follower_log_append_->reset();
-                last_durable_index = log_store_->last_durable_index();
-                p_tr( "wake up, durable index %" PRIu64, last_durable_index );
+            if (last_durable_index < target) {
+                p_tr("durable index %" PRIu64 ", co_await durability_signal_.wait_until(%" PRIu64 ")",
+                     last_durable_index, target);
+                // Suspends the coroutine — releases the reactor thread until the log-store adapter calls
+                // notify_durable() with a tail >= target. Multi-waiter: concurrent handle_append_entries coros for
+                // the same group waiting on different targets all wake in one advance() pass.
+                co_await durability_signal_.wait_until(target);
+                p_tr("wake up, durable index %" PRIu64, log_store_->last_durable_index());
             }
         }
     }
@@ -1140,7 +1140,7 @@ ptr<resp_msg> raft_server::handle_append_entries(req_msg& req)
 
     out_of_log_range_ = false;
 
-    return resp;
+    co_return resp;
 }
 
 bool raft_server::try_update_precommit_index(ulong desired, const size_t MAX_ATTEMPTS) {
@@ -1251,14 +1251,8 @@ void raft_server::handle_append_entries_resp(resp_msg& resp) {
                          ", notified idx: %" PRIu64,
                           new_sm_committed_idx, target_idx,
                           sm_commit_notifier_notified_idx_.load());
-                    global_mgr* mgr = get_global_mgr();
-                    if (mgr) {
-                        // Global thread pool exists, request it.
-                        mgr->request_commit( this->shared_from_this() );
-                    } else {
-                        std::unique_lock<std::mutex> lock(commit_cv_lock_);
-                        commit_cv_.notify_one();
-                    }
+                    // Wake commit_loop coroutine; see commit() in handle_commit.cxx.
+                    commit_baton_.post();
                 }
             }
         }
@@ -1650,8 +1644,8 @@ void raft_server::notify_log_append_completion(bool ok) {
             return;
         }
 
-        // Follower: wake up the waiting thread.
-        ea_follower_log_append_->invoke();
+        // Follower: the durability wake-up now flows through `durability_signal_` via the public
+        // `notify_durable(new_tail)` entry, called separately by the log-store adapter. No-op here.
     }
 }
 

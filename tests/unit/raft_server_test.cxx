@@ -715,7 +715,7 @@ int remove_and_then_add_test() {
         ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
         msg->put(test_msg);
         ptr< cmd_result< ptr<buffer> > > ret =
-            s1.raftServer->append_entries( {msg} );
+            s1.raftServer->append_entries_ext( {msg} );
 
         CHK_TRUE( ret->get_accepted() );
 
@@ -1258,7 +1258,7 @@ int async_append_handler_test() {
         ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
         msg->put(test_msg);
         ptr< cmd_result< ptr<buffer> > > ret =
-            s1.raftServer->append_entries( {msg} );
+            s1.raftServer->append_entries_ext( {msg} );
 
         CHK_TRUE( ret->get_accepted() );
 
@@ -1345,7 +1345,7 @@ int async_append_handler_cancel_test() {
         ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
         msg->put(test_msg);
         ptr< cmd_result< ptr<buffer> > > ret =
-            s1.raftServer->append_entries( {msg} );
+            s1.raftServer->append_entries_ext( {msg} );
 
         CHK_TRUE( ret->get_accepted() );
 
@@ -1402,7 +1402,7 @@ int async_append_handler_cancel_test() {
         ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
         msg->put(test_msg);
         ptr< cmd_result< ptr<buffer> > > ret =
-            s1.raftServer->append_entries( {msg} );
+            s1.raftServer->append_entries_ext( {msg} );
 
         auto fail_handler = [&](cmd_result< ptr<buffer> >& res,
                                 ptr<std::exception>& exp) -> int {
@@ -1462,7 +1462,7 @@ int apply_config_test() {
         ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
         msg->put(test_msg);
         ptr< cmd_result< ptr<buffer> > > ret =
-            s1.raftServer->append_entries( {msg} );
+            s1.raftServer->append_entries_ext( {msg} );
 
         CHK_TRUE( ret->get_accepted() );
 
@@ -1717,7 +1717,7 @@ int config_log_replay_test() {
             ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
             msg->put(test_msg);
             ptr< cmd_result< ptr<buffer> > > ret =
-                s1.raftServer->append_entries( {msg} );
+                s1.raftServer->append_entries_ext( {msg} );
 
             CHK_TRUE( ret->get_accepted() );
 
@@ -1857,7 +1857,7 @@ int full_consensus_synth_test() {
             ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
             msg->put(test_msg);
             ptr< cmd_result< ptr<buffer> > > ret =
-                s1.raftServer->append_entries( {msg} );
+                s1.raftServer->append_entries_ext( {msg} );
 
             CHK_TRUE( ret->get_accepted() );
 

@@ -81,7 +81,7 @@ int auto_quorum_size_test() {
         ptr<buffer> msg = buffer::alloc(sizeof(uint32_t) + msg_str.size());
         buffer_serializer bs(msg);
         bs.put_str(msg_str);
-        s1.raftServer->append_entries( {msg} );
+        s1.raftServer->append_entries_ext( {msg} );
     }
     TestSuite::sleep_sec(1, "wait for replication");
     uint64_t committed_idx = s1.raftServer->get_committed_log_idx();
@@ -102,7 +102,7 @@ int auto_quorum_size_test() {
         ptr<buffer> msg = buffer::alloc(sizeof(uint32_t) + msg_str.size());
         buffer_serializer bs(msg);
         bs.put_str(msg_str);
-        s1.raftServer->append_entries( {msg} );
+        s1.raftServer->append_entries_ext( {msg} );
     }
 
     // Replication should succeed: committed index should be moved forward.
@@ -124,7 +124,7 @@ int auto_quorum_size_test() {
         ptr<buffer> msg = buffer::alloc(sizeof(uint32_t) + msg_str.size());
         buffer_serializer bs(msg);
         bs.put_str(msg_str);
-        s1.raftServer->append_entries( {msg} );
+        s1.raftServer->append_entries_ext( {msg} );
     }
 
     // Both of them should have the same commit number.
@@ -181,7 +181,7 @@ int auto_quorum_size_election_test() {
         ptr<buffer> msg = buffer::alloc(sizeof(uint32_t) + msg_str.size());
         buffer_serializer bs(msg);
         bs.put_str(msg_str);
-        s1->raftServer->append_entries( {msg} );
+        s1->raftServer->append_entries_ext( {msg} );
     }
     TestSuite::sleep_sec(1, "wait for replication");
 
@@ -207,7 +207,7 @@ int auto_quorum_size_election_test() {
         ptr<buffer> msg = buffer::alloc(sizeof(uint32_t) + msg_str.size());
         buffer_serializer bs(msg);
         bs.put_str(msg_str);
-        s2->raftServer->append_entries( {msg} );
+        s2->raftServer->append_entries_ext( {msg} );
     }
 
     // Replication should succeed: committed index should be moved forward.
@@ -234,7 +234,7 @@ int auto_quorum_size_election_test() {
         ptr<buffer> msg = buffer::alloc(sizeof(uint32_t) + msg_str.size());
         buffer_serializer bs(msg);
         bs.put_str(msg_str);
-        s2->raftServer->append_entries( {msg} );
+        s2->raftServer->append_entries_ext( {msg} );
     }
 
     // Both of them should have the same commit number.
@@ -300,7 +300,7 @@ int full_consensus_test() {
             ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
             msg->put(test_msg);
             ptr< cmd_result< ptr<buffer> > > ret =
-                s1.raftServer->append_entries( {msg} );
+                s1.raftServer->append_entries_ext( {msg} );
 
             cmd_result< ptr<buffer> >::handler_type my_handler =
                 std::bind( async_handler,
@@ -394,7 +394,7 @@ int self_mark_down_test() {
             ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
             msg->put(test_msg);
             ptr< cmd_result< ptr<buffer> > > ret =
-                s1.raftServer->append_entries( {msg} );
+                s1.raftServer->append_entries_ext( {msg} );
 
             cmd_result< ptr<buffer> >::handler_type my_handler =
                 std::bind( async_handler,
@@ -501,7 +501,7 @@ int stop_term_incr_restart_test() {
             ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
             msg->put(test_msg);
             ptr< cmd_result< ptr<buffer> > > ret =
-                s1.raftServer->append_entries( {msg} );
+                s1.raftServer->append_entries_ext( {msg} );
 
             cmd_result< ptr<buffer> >::handler_type my_handler =
                 std::bind( async_handler,
@@ -612,7 +612,7 @@ int mark_down_by_log_index_test() {
             ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
             msg->put(test_msg);
             ptr< cmd_result< ptr<buffer> > > ret =
-                s1.raftServer->append_entries( {msg} );
+                s1.raftServer->append_entries_ext( {msg} );
 
             cmd_result< ptr<buffer> >::handler_type my_handler =
                 std::bind( async_handler,
@@ -769,7 +769,7 @@ int mark_down_after_leader_election_test() {
             ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
             msg->put(test_msg);
             ptr< cmd_result< ptr<buffer> > > ret =
-                ss.raftServer->append_entries( {msg} );
+                ss.raftServer->append_entries_ext( {msg} );
 
             cmd_result< ptr<buffer> >::handler_type my_handler =
                 std::bind( async_handler,
@@ -924,7 +924,7 @@ int mark_down_without_advancing_heartbeats(bool streaming_mode) {
             ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
             msg->put(test_msg);
             ptr< cmd_result< ptr<buffer> > > ret =
-                ss.raftServer->append_entries( {msg} );
+                ss.raftServer->append_entries_ext( {msg} );
 
             cmd_result< ptr<buffer> >::handler_type my_handler =
                 std::bind( async_handler,
@@ -1062,7 +1062,7 @@ int slow_heartbeats(bool streaming_mode) {
             ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
             msg->put(test_msg);
             ptr< cmd_result< ptr<buffer> > > ret =
-                ss.raftServer->append_entries( {msg} );
+                ss.raftServer->append_entries_ext( {msg} );
 
             cmd_result< ptr<buffer> >::handler_type my_handler =
                 std::bind( async_handler,
@@ -1154,7 +1154,7 @@ int sm_commit_watcher_test() {
         ptr<buffer> msg = buffer::alloc(test_msg.size() + 4);
         buffer_serializer bs(msg);
         bs.put_str(test_msg);
-        s1.raftServer->append_entries( {msg} );
+        s1.raftServer->append_entries_ext( {msg} );
         raft_server::req_ext_params ext_params;
         uint64_t cur_log_idx = 0;
         ext_params.after_precommit_ = [&](const raft_server::req_ext_cb_params& p) {
@@ -1205,7 +1205,7 @@ int sm_commit_watcher_test() {
         ptr<buffer> msg = buffer::alloc(test_msg.size() + 4);
         buffer_serializer bs(msg);
         bs.put_str(test_msg);
-        s1.raftServer->append_entries( {msg} );
+        s1.raftServer->append_entries_ext( {msg} );
 
         ea1.wait_ms(1000);
         ea2.wait_ms(1000);
@@ -1277,7 +1277,7 @@ int custom_commit_condition_test() {
             ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
             msg->put(test_msg);
             ptr< cmd_result< ptr<buffer> > > ret =
-                s1.raftServer->append_entries( {msg} );
+                s1.raftServer->append_entries_ext( {msg} );
 
             cmd_result< ptr<buffer> >::handler_type my_handler =
                 std::bind( async_handler,
@@ -1359,7 +1359,7 @@ int full_consensus_with_snapshot_transfer_test() {
             ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
             msg->put(test_msg);
             ptr< cmd_result< ptr<buffer> > > ret =
-                ss.raftServer->append_entries( {msg} );
+                ss.raftServer->append_entries_ext( {msg} );
 
             cmd_result< ptr<buffer> >::handler_type my_handler =
                 std::bind( async_handler,

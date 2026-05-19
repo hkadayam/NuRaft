@@ -34,7 +34,7 @@ public:
 
     ~echo_state_machine() {}
 
-    ptr<buffer> pre_commit(const ulong log_idx, buffer& data) {
+    ptr<buffer> pre_commit(const ulong log_idx, buffer& data) override {
         // Extract string from `data.
         buffer_serializer bs(data);
         std::string str = bs.get_str();
@@ -45,7 +45,8 @@ public:
         return nullptr;
     }
 
-    ptr<buffer> commit(const ulong log_idx, buffer& data) {
+    folly::coro::Task<ptr<buffer>>
+    commit(const ulong log_idx, buffer& data) override {
         // Extract string from `data.
         buffer_serializer bs(data);
         std::string str = bs.get_str();
@@ -56,7 +57,7 @@ public:
 
         // Update last committed index number.
         last_committed_idx_ = log_idx;
-        return nullptr;
+        co_return nullptr;
     }
 
     void commit_config(const ulong log_idx, ptr<cluster_config>& new_conf) {

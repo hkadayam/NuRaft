@@ -238,7 +238,7 @@ int message_meta_test(bool crc_on_entire_message) {
         ptr<buffer> msg = buffer::alloc(sizeof(uint32_t) + msg_str.size());
         buffer_serializer bs(msg);
         bs.put_str(msg_str);
-        s1.raftServer->append_entries( {msg} );
+        s1.raftServer->append_entries_ext( {msg} );
     }
 
     TestSuite::sleep_sec(1, "wait for replication");
@@ -327,7 +327,7 @@ int message_meta_random_denial_test() {
         ptr<buffer> msg = buffer::alloc(sizeof(uint32_t) + msg_str.size());
         buffer_serializer bs(msg);
         bs.put_str(msg_str);
-        s1.raftServer->append_entries( {msg} );
+        s1.raftServer->append_entries_ext( {msg} );
     }
 
     TestSuite::sleep_sec(5, "wait for random denial");
@@ -415,7 +415,7 @@ int empty_meta_test(bool always_invoke_cb) {
         ptr<buffer> msg = buffer::alloc(sizeof(uint32_t) + msg_str.size());
         buffer_serializer bs(msg);
         bs.put_str(msg_str);
-        s1.raftServer->append_entries( {msg} );
+        s1.raftServer->append_entries_ext( {msg} );
     }
 
     TestSuite::sleep_sec(1, "wait for replication");
@@ -505,7 +505,7 @@ int response_hint_test(bool with_meta) {
         ptr<buffer> msg = buffer::alloc(sizeof(uint32_t) + msg_str.size());
         buffer_serializer bs(msg);
         bs.put_str(msg_str);
-        s1.raftServer->append_entries( {msg} );
+        s1.raftServer->append_entries_ext( {msg} );
     }
     TestSuite::sleep_sec(1, "wait for replication");
 
@@ -523,7 +523,7 @@ int response_hint_test(bool with_meta) {
         ptr<buffer> msg = buffer::alloc(sizeof(uint32_t) + msg_str.size());
         buffer_serializer bs(msg);
         bs.put_str(msg_str);
-        s1.raftServer->append_entries( {msg} );
+        s1.raftServer->append_entries_ext( {msg} );
     }
     TestSuite::sleep_sec(1, "wait for replication");
 
@@ -549,7 +549,7 @@ int response_hint_test(bool with_meta) {
         ptr<buffer> msg = buffer::alloc(sizeof(uint32_t) + msg_str.size());
         buffer_serializer bs(msg);
         bs.put_str(msg_str);
-        s1.raftServer->append_entries( {msg} );
+        s1.raftServer->append_entries_ext( {msg} );
     }
     TestSuite::sleep_sec(1, "wait for replication but actually no replication happen");
 

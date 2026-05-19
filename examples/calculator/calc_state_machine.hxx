@@ -77,7 +77,8 @@ public:
         return nullptr;
     }
 
-    ptr<buffer> commit(const ulong log_idx, buffer& data) {
+    folly::coro::Task<ptr<buffer>>
+    commit(const ulong log_idx, buffer& data) override {
         op_payload payload;
         dec_log(data, payload);
 
@@ -98,7 +99,7 @@ public:
         ptr<buffer> ret = buffer::alloc( sizeof(log_idx) );
         buffer_serializer bs(ret);
         bs.put_u64(log_idx);
-        return ret;
+        co_return ret;
     }
 
     void commit_config(const ulong log_idx, ptr<cluster_config>& new_conf) {

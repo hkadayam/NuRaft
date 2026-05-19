@@ -329,7 +329,7 @@ int async_append_handler_test() {
         ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
         msg->put(test_msg);
         ptr< cmd_result< ptr<buffer> > > ret =
-            s1.raftServer->append_entries( {msg} );
+            s1.raftServer->append_entries_ext( {msg} );
 
         cmd_result< ptr<buffer> >::handler_type my_handler =
             std::bind( async_handler,
@@ -403,7 +403,7 @@ int async_append_handler_with_order_inversion_test() {
         ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
         msg->put(test_msg);
         ptr< cmd_result< ptr<buffer> > > ret =
-            s1.raftServer->append_entries({msg});
+            s1.raftServer->append_entries_ext({msg});
         ret->when_ready( [&handler_invoked]
                          ( cmd_result< ptr<buffer> >& result,
                            ptr<std::exception>& err ) -> int {
@@ -471,7 +471,7 @@ int global_mgr_basic_test() {
         ptr<buffer> msg = buffer::alloc(sizeof(uint32_t) + msg_str.size());
         buffer_serializer bs(msg);
         bs.put_str(msg_str);
-        s1.raftServer->append_entries( {msg} );
+        s1.raftServer->append_entries_ext( {msg} );
         // To utilize thread pool, have enough break time
         // between each `append_entries`. If we don't have this,
         // append_entries's response handler will trigger the
@@ -527,7 +527,7 @@ int global_mgr_heavy_test() {
 
         for (auto& entry: pkgs) {
             RaftAsioPkg* pkg = entry;
-            pkg->raftServer->append_entries( {msg} );
+            pkg->raftServer->append_entries_ext( {msg} );
         }
     }
     TestSuite::sleep_sec(1, "wait for replication");
@@ -688,7 +688,7 @@ int auto_forwarding_timeout_test() {
     msg->put(test_msg);
 
     // Forwarded as expected
-    auto ret1 = s3.raftServer->append_entries({msg});
+    auto ret1 = s3.raftServer->append_entries_ext({msg});
     CHK_TRUE(ret1->get_accepted());
     CHK_EQ(nuraft::cmd_result_code::OK, ret1->get_result_code());
 
@@ -699,7 +699,7 @@ int auto_forwarding_timeout_test() {
         pp->raftServer->update_params(param);
     }
 
-    auto ret2 = s3.raftServer->append_entries({msg});
+    auto ret2 = s3.raftServer->append_entries_ext({msg});
 
     // Timeout happened
     CHK_FALSE(ret2->get_accepted());
@@ -712,7 +712,7 @@ int auto_forwarding_timeout_test() {
     }
 
     // Work again
-    auto ret3 = s3.raftServer->append_entries({msg});
+    auto ret3 = s3.raftServer->append_entries_ext({msg});
     CHK_TRUE(ret3->get_accepted());
     CHK_EQ(nuraft::cmd_result_code::OK, ret3->get_result_code());
 
@@ -769,7 +769,7 @@ int auto_forwarding_test(bool async) {
         ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
         msg->put(test_msg);
         ptr< cmd_result< ptr<buffer> > > ret =
-            s2.raftServer->append_entries( {msg} );
+            s2.raftServer->append_entries_ext( {msg} );
 
         std::lock_guard<std::mutex> l(handlers_lock);
         handlers.push_back(ret);
@@ -853,7 +853,7 @@ int enforced_state_machine_catchup_test() {
         ptr<buffer> msg = buffer::alloc(sizeof(uint32_t) + msg_str.size());
         buffer_serializer bs(msg);
         bs.put_str(msg_str);
-        s1.raftServer->append_entries( {msg} );
+        s1.raftServer->append_entries_ext( {msg} );
     }
     TestSuite::sleep_sec(1, "wait for replication");
 
@@ -941,7 +941,7 @@ int enforced_state_machine_catchup_with_term_inc_test() {
         ptr<buffer> msg = buffer::alloc(sizeof(uint32_t) + msg_str.size());
         buffer_serializer bs(msg);
         bs.put_str(msg_str);
-        s1.raftServer->append_entries( {msg} );
+        s1.raftServer->append_entries_ext( {msg} );
     }
     TestSuite::sleep_sec(1, "wait for replication");
 
@@ -1058,7 +1058,7 @@ int snapshot_read_failure_during_join_test(size_t log_sync_gap) {
         ptr<buffer> msg = buffer::alloc(sizeof(uint32_t) + msg_str.size());
         buffer_serializer bs(msg);
         bs.put_str(msg_str);
-        s1.raftServer->append_entries( {msg} );
+        s1.raftServer->append_entries_ext( {msg} );
     }
     TestSuite::sleep_sec(1, "wait for replication");
 
@@ -1137,7 +1137,7 @@ int snapshot_read_failure_for_lagging_server_test(size_t num_failures) {
         ptr<buffer> msg = buffer::alloc(sizeof(uint32_t) + msg_str.size());
         buffer_serializer bs(msg);
         bs.put_str(msg_str);
-        s1.raftServer->append_entries( {msg} );
+        s1.raftServer->append_entries_ext( {msg} );
     }
     TestSuite::sleep_sec(1, "wait for replication");
 
@@ -1199,7 +1199,7 @@ int snapshot_context_timeout_normal_test() {
         ptr<buffer> msg = buffer::alloc(sizeof(uint32_t) + msg_str.size());
         buffer_serializer bs(msg);
         bs.put_str(msg_str);
-        s1.raftServer->append_entries( {msg} );
+        s1.raftServer->append_entries_ext( {msg} );
     }
     TestSuite::sleep_sec(1, "wait for replication");
 
@@ -1269,7 +1269,7 @@ int snapshot_context_timeout_join_test() {
         ptr<buffer> msg = buffer::alloc(sizeof(uint32_t) + msg_str.size());
         buffer_serializer bs(msg);
         bs.put_str(msg_str);
-        s1.raftServer->append_entries( {msg} );
+        s1.raftServer->append_entries_ext( {msg} );
     }
     TestSuite::sleep_sec(1, "wait for replication");
 
@@ -1372,7 +1372,7 @@ int snapshot_context_timeout_removed_server_test() {
         ptr<buffer> msg = buffer::alloc(sizeof(uint32_t) + msg_str.size());
         buffer_serializer bs(msg);
         bs.put_str(msg_str);
-        s1.raftServer->append_entries( {msg} );
+        s1.raftServer->append_entries_ext( {msg} );
     }
     TestSuite::sleep_sec(1, "wait for replication");
 
@@ -1468,7 +1468,7 @@ int pause_state_machine_execution_test(bool use_global_mgr) {
             ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
             msg->put(test_msg);
             ptr< cmd_result< ptr<buffer> > > ret =
-                s1.raftServer->append_entries( {msg} );
+                s1.raftServer->append_entries_ext( {msg} );
 
             cmd_result< ptr<buffer> >::handler_type my_handler =
                 std::bind( async_handler,
@@ -1660,7 +1660,7 @@ int parallel_log_append_test() {
             ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
             msg->put(test_msg);
             ptr< cmd_result< ptr<buffer> > > ret =
-                s1.raftServer->append_entries( {msg} );
+                s1.raftServer->append_entries_ext( {msg} );
 
             cmd_result< ptr<buffer> >::handler_type my_handler =
                 std::bind( async_handler,
@@ -1746,7 +1746,7 @@ int custom_resolver_test() {
             ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
             msg->put(test_msg);
             ptr< cmd_result< ptr<buffer> > > ret =
-                s1.raftServer->append_entries( {msg} );
+                s1.raftServer->append_entries_ext( {msg} );
 
             cmd_result< ptr<buffer> >::handler_type my_handler =
                 std::bind( async_handler,
@@ -1825,7 +1825,7 @@ int log_timestamp_test() {
             ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
             msg->put(test_msg);
             ptr< cmd_result< ptr<buffer> > > ret =
-                target_srv.raftServer->append_entries( {msg} );
+                target_srv.raftServer->append_entries_ext( {msg} );
 
             cmd_result< ptr<buffer> >::handler_type my_handler =
                 std::bind( async_handler,
@@ -1990,7 +1990,7 @@ int custom_io_context_test() {
         ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
         msg->put(test_msg);
         ptr< cmd_result< ptr<buffer> > > ret =
-            s1.raftServer->append_entries( {msg} );
+            s1.raftServer->append_entries_ext( {msg} );
 
         cmd_result< ptr<buffer> >::handler_type my_handler =
             std::bind( async_handler,

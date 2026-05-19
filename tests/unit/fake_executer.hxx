@@ -46,7 +46,7 @@ inline int fake_executer(TestSuite::ThreadArgs* _args) {
         }
 
         args->leader->dbgLog(" --- append ---");
-        args->leader->raftServer->append_entries( {msg} );
+        args->leader->raftServer->append_entries_ext( {msg} );
     }
 
     return 0;

@@ -286,7 +286,6 @@ void nuraft_global_mgr::commit_worker_loop(ptr<worker_handle> handle) {
         if (handle->stopping_) break;
 
         skip_sleeping = false;
-        size_t queue_length = 0;
         ptr<raft_server> target = nullptr;
         {
             std::lock_guard<std::mutex> l(commit_queue_lock_);
@@ -295,7 +294,6 @@ void nuraft_global_mgr::commit_worker_loop(ptr<worker_handle> handle) {
                 target = *entry;
                 commit_server_set_.erase(target);
                 commit_queue_.pop_front();
-                queue_length = commit_queue_.size();
                 if (!commit_queue_.empty()) {
                     // Other requests are waiting in the queue,
                     // skip sleeping next time.
@@ -332,18 +330,15 @@ void nuraft_global_mgr::commit_worker_loop(ptr<worker_handle> handle) {
             continue;
         }
 
-        p_tr("execute commit by global worker, queue length %zu", queue_length);
-        bool finished_in_time =
-            target->commit_in_bg_exec(config_.max_scheduling_unit_ms_);
-        if (!finished_in_time) {
-            // Commit took too long time and aborted in the middle.
-            // Put this server to queue again.
-            p_tr("couldn't finish in time (%zu ms), re-push to queue",
-                 config_.max_scheduling_unit_ms_);
-            request_commit(target);
-        } else {
-            p_tr("executed in time");
-        }
+        // commit_in_bg_exec is a folly::coro::Task<bool> in the coro retrofit; it must be driven by the per-server
+        // commit_loop coroutine running on its injected main_executor_, not by this global_mgr worker thread. With
+        // global_mgr enabled the per-server start_server() takes the `if (mgr)` branch and does NOT schedule
+        // commit_loop, which renders this configuration unusable on the coro branch. The coro branch supersedes
+        // global_mgr; we drop the request silently here. Set init_options.main_executor_ on each raft_server to use
+        // the coroutine commit path.
+        p_er("nuraft_global_mgr commit worker received a request, but global_mgr is incompatible with the coro "
+             "commit_loop. Drop the request. Configure init_options.main_executor_ on each raft_server instead.");
+        continue;
     }
 }
 

@@ -140,6 +140,10 @@ unit_test(NAME stat_mgr_test
     SOURCES
     unit/stat_mgr_test.cxx)
 
+unit_test(NAME durability_signal_test
+    SOURCES
+    unit/durability_signal_test.cxx)
+
 
 unit_test(NAME logger_test
     SOURCES

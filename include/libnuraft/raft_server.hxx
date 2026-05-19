@@ -21,8 +21,10 @@ limitations under the License.
 #ifndef _RAFT_SERVER_HXX_
 #define _RAFT_SERVER_HXX_
 
+#include "append_result.hxx"
 #include "async.hxx"
 #include "callback.hxx"
+#include "durability_signal.hxx"
 #include "internal_timer.hxx"
 #include "log_store.hxx"
 #include "snapshot_sync_req.hxx"
@@ -31,6 +33,10 @@ limitations under the License.
 #include "srv_role.hxx"
 #include "srv_state.hxx"
 #include "timer_task.hxx"
+
+#include <folly/Executor.h>
+#include <folly/coro/Baton.h>
+#include <folly/coro/Task.h>
 
 #include <list>
 #include <map>
@@ -106,6 +112,22 @@ public:
           * If `true`, test mode is enabled.
          */
         bool test_mode_flag_;
+
+        /**
+         * Executor that hosts coroutine work in raft_server. commit_loop schedules itself here, and the proposer-side
+         * `append_entries` Task<> wrappers resume on this executor. Caller-supplied; typically the application's
+         * existing reactor / IO thread pool. If left empty the coroutine paths assume the caller has installed a
+         * global default executor before raft_server starts.
+         */
+        folly::Executor::KeepAlive<> main_executor_;
+
+        /**
+         * Sidecar executor for the rare sync state_machine methods that cannot be made coroutine (commit_config,
+         * apply_snapshot, rollback_ext). Reached via `co_run_sync(sync_executor_, ...)`. Sizing: 1-2 threads typical,
+         * never on the hot path. May be left empty if the application only uses coroutine-capable state_machine
+         * paths.
+         */
+        folly::Executor::KeepAlive<> sync_executor_;
     };
 
     struct limits {
@@ -266,17 +288,27 @@ public:
     /**
      * Append and replicate the given logs.
      * Only leader will accept this operation.
+     * Coroutine proposer entry: appends `logs` and suspends until either the leader rejects up front (returns with
+     * `accepted == false`), OR the state_machine commit_ext returns for the last entry (returns with
+     * `accepted == true && committed == true`).  Reactor thread is released across the commit wait via a
+     * folly::coro::Baton installed on the underlying `cmd_result::when_ready` callback.
      *
      * @param logs Set of logs to replicate.
-     * @return
-     *     In blocking mode, it will be blocked during replication, and
-     *     return `cmd_result` instance which contains the commit results from
-     *     the state machine.
-     *     In async mode, this function will return immediately, and the
-     *     commit results will be set to returned `cmd_result` instance later.
+     * @return Task<append_result>.
      */
-    ptr< cmd_result< ptr<buffer> > >
+    folly::coro::Task<append_result>
         append_entries(const std::vector< ptr<buffer> >& logs);
+
+    /**
+     * Accept-only variant: returns as soon as the leader's accept gate decision is known (synchronous in the
+     * leader case; no commit wait).  Useful when the caller wants to install its own commit handler on the
+     * underlying state_machine return path rather than waiting in the proposer.
+     *
+     * @param logs Set of logs to replicate.
+     * @return Task<append_result>. `committed` is always false on this path.
+     */
+    folly::coro::Task<append_result>
+        append_entries_async(const std::vector< ptr<buffer> >& logs);
 
     /**
      * Flip learner flag of given server.
@@ -358,6 +390,17 @@ public:
     ptr< cmd_result< ptr<buffer> > >
         append_entries_ext(const std::vector< ptr<buffer> >& logs,
                            const req_ext_params& ext_params);
+
+    /**
+     * 1-arg convenience overload — equivalent to `append_entries_ext(logs, req_ext_params())`. Returns the legacy
+     * `cmd_result<ptr<buffer>>` that the coroutine `append_entries` / `append_entries_async` wrappers are built on
+     * top of. Callers that want the structured `append_result` outcome (accepted / committed / value / code / err)
+     * should use the Task<>-returning entries instead.
+     */
+    ptr< cmd_result< ptr<buffer> > >
+        append_entries_ext(const std::vector< ptr<buffer> >& logs) {
+        return append_entries_ext(logs, req_ext_params());
+    }
 
     enum class PrioritySetResult { SET, BROADCAST, IGNORED };
 
@@ -863,6 +906,23 @@ public:
     void notify_log_append_completion(bool ok);
 
     /**
+     * Advance the follower's durability signal so any handle_append_entries coroutine waiting on `wait_until(target)`
+     * with `target <= new_tail_lsn` wakes up. Called by the embedding application's log-store adapter (whatever
+     * subscribes to the log_store's durability observer) after a flush extends the log's durable tail. Independent
+     * of `notify_log_append_completion`: the latter still drives the leader-side commit progression on flush
+     * completion; the durability signal is purely the follower's flush-wait wake-up.
+     */
+    void notify_durable(ulong new_tail_lsn) { durability_signal_.advance(new_tail_lsn); }
+
+    /**
+     * Executor injected via `init_options.main_executor_`. Transport implementations (rpc_listener subclasses) that
+     * need to drive Task<>-returning entries — e.g. process_req for handle_append_entries — schedule the coroutine
+     * on this executor. May be empty if the embedder is using only the sync code paths (asio_service.cxx requires
+     * it for the AE path in the coroutine retrofit).
+     */
+    folly::Executor::KeepAlive<> main_executor() const { return main_executor_; }
+
+    /**
      * Options for manual snapshot creation.
      */
     struct create_snapshot_options {
@@ -1003,7 +1063,8 @@ protected:
      * @param req Request.
      * @return Response.
      */
-    virtual ptr<resp_msg> process_req(req_msg& req, const req_ext_params& ext_params);
+    virtual folly::coro::Task<ptr<resp_msg>>
+        process_req(req_msg& req, const req_ext_params& ext_params);
 
     void apply_and_log_current_params();
     void cancel_schedulers();
@@ -1031,7 +1092,7 @@ protected:
     void for_each_voting_members(
         const std::function<void(const ptr<peer>&, int32_t)>& callback);
 
-    ptr<resp_msg> handle_append_entries(req_msg& req);
+    folly::coro::Task<ptr<resp_msg>> handle_append_entries(req_msg& req);
     ptr<resp_msg> handle_prevote_req(req_msg& req);
     ptr<resp_msg> handle_vote_req(req_msg& req);
     ptr<resp_msg> handle_cli_req_prelock(req_msg& req, const req_ext_params& ext_params);
@@ -1132,15 +1193,17 @@ protected:
     void on_retryable_req_err(ptr<peer>& p, ptr<req_msg>& req);
     ulong term_for_log(ulong log_idx);
 
-    void commit_in_bg();
-    bool commit_in_bg_exec(size_t timeout_ms = 0);
+    // Coroutine that replaces the legacy bg_commit_thread_ loop. Suspends on commit_baton_ until commit() posts
+    // it, then drains the commit pipeline via commit_in_bg_exec. Scheduled on main_executor_ at server start.
+    folly::coro::Task<void> commit_loop();
+    folly::coro::Task<bool> commit_in_bg_exec(size_t timeout_ms = 0);
 
     void append_entries_in_bg();
     void append_entries_in_bg_exec();
 
-    void commit_app_log(ulong idx_to_commit,
-                        ptr<log_entry>& le,
-                        bool need_to_handle_commit_elem);
+    folly::coro::Task<void> commit_app_log(ulong idx_to_commit,
+                                           ptr<log_entry>& le,
+                                           bool need_to_handle_commit_elem);
     void commit_conf(ulong idx_to_commit, ptr<log_entry>& le);
 
     void scan_sm_commit_and_notify(uint64_t idx_upto);
@@ -1203,10 +1266,26 @@ protected:
     static limits raft_limits_;
 
     /**
-     * (Read-only)
-     * Background thread for commit and snapshot.
+     * Wake-up signal for `commit_loop`. Posted by `commit()` (and during shutdown). Reset by `commit_loop` after
+     * each drain pass. Replaces the legacy commit_cv_ / commit_cv_lock_ / bg_commit_thread_ trio.
      */
-    std::thread bg_commit_thread_;
+    folly::coro::Baton commit_baton_;
+
+    /**
+     * SemiFuture from `commit_loop`'s `Task<>::start()` — captured at server start so the destructor can block until
+     * the coroutine frame is fully unwound from `main_executor_` before raft_server members are torn down. Setting
+     * `commit_bg_stopped_ = true` inside commit_loop happens BEFORE the executor finalizes the task object, leaving
+     * a use-after-free window if the destructor only spun on the bool. Waiting on this future closes the window.
+     */
+    folly::SemiFuture<folly::Unit> commit_loop_future_ = folly::SemiFuture<folly::Unit>::makeEmpty();
+
+    /**
+     * Multi-waiter signal that backs the follower's flush wait in handle_append_entries. Replaces the legacy
+     * single-waiter `ea_follower_log_append_` EventAwaiter. The log-store-side adapter advances this signal (via
+     * `notify_durable`) when its `tail_lsn_` moves forward; waiters whose target LSN <= new tail are woken in one
+     * pass.
+     */
+    durability_signal durability_signal_;
 
     /**
      * (Read-only)
@@ -1218,6 +1297,18 @@ protected:
      * Condition variable to invoke append thread.
      */
     EventAwaiter* bg_append_ea_;
+
+    /**
+     * Executor that hosts raft_server coroutine work (commit_loop, proposer wrappers). Captured from
+     * init_options.main_executor_ at construction time.
+     */
+    folly::Executor::KeepAlive<> main_executor_;
+
+    /**
+     * Sidecar executor for sync state_machine hops (commit_config, apply_snapshot, rollback_ext). Captured from
+     * init_options.sync_executor_ at construction time.
+     */
+    folly::Executor::KeepAlive<> sync_executor_;
 
     /**
      * `true` if this server is ready to serve operation.
@@ -1604,16 +1695,6 @@ protected:
      * Lock of handling client request and role change.
      */
     std::recursive_mutex cli_lock_;
-
-    /**
-     * Condition variable to invoke BG commit thread.
-     */
-    std::condition_variable commit_cv_;
-
-    /**
-     * Lock for `commit_cv_`.
-     */
-    std::mutex commit_cv_lock_;
 
     /**
      * Lock to allow only one thread for commit.

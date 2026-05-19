@@ -37,6 +37,8 @@ limitations under the License.
 #include "state_mgr.hxx"
 #include "tracer.hxx"
 
+#include <folly/coro/Invoke.h>
+
 #include <cassert>
 #include <random>
 #include <sstream>
@@ -122,6 +124,9 @@ raft_server::raft_server(context* ctx, const init_options& opt)
         std::max(100, raft_limits_.full_consensus_follower_limit_.load()));
     p_in("last_rcvd_valid_append_entries_req_ get ms: %lu",
          last_rcvd_valid_append_entries_req_.get_ms());
+
+    main_executor_ = opt.main_executor_;
+    sync_executor_ = opt.sync_executor_;
 
     if (opt.raft_callback_) {
         ctx->set_cb_func(opt.raft_callback_);
@@ -282,18 +287,34 @@ void raft_server::start_server(bool skip_initial_election_timeout)
     ptr<raft_params> params = ctx_->get_params();
     sm_commit_notifier_target_idx_ = 0;
     sm_commit_notifier_notified_idx_ = 0;
+    // commit_loop is always scheduled on the injected main_executor_, regardless of whether nuraft_global_mgr is
+    // configured.  In the coro retrofit, global_mgr's shared worker pool was for sharing one commit thread across
+    // many raft_servers — the per-server commit_loop coroutine running on main_executor_ already provides that
+    // sharing (M reactor threads servicing N groups), so the global_mgr commit worker is redundant.  Append-side
+    // workers still go through global_mgr when set; otherwise a per-server bg_append_thread is spawned.
+    if (!main_executor_) {
+        p_ft("init_options.main_executor_ is not set; commit_loop cannot be scheduled");
+        ctx_->state_mgr_->system_exit(raft_err::N20_background_commit_err);
+        _sys_exit(-1);
+    }
+    // Raw `this` capture: start_server runs from inside the raft_server constructor (init_options
+    // start_server_in_constructor_ defaults to true) so shared_from_this() throws bad_weak_ptr at this point.
+    // Lifetime is instead handled by the destructor — stopping_=true + commit_baton_.post() + spin on
+    // commit_bg_stopped_ guarantees the coroutine has returned before raft_server is torn down.
+    commit_loop_future_ = folly::coro::co_invoke(
+        [this]() -> folly::coro::Task<void> {
+            co_await commit_loop();
+        }
+    ).scheduleOn(main_executor_).start();
+
     global_mgr* mgr = get_global_mgr();
     if (mgr) {
-        p_in("global manager is detected. will use shared thread pool");
-        commit_bg_stopped_ = true;
+        p_in("global manager is detected. will use shared thread pool for append");
         append_bg_stopped_ = true;
         mgr->init_raft_server(this);
 
     } else {
-        p_in("global manager does not exist. "
-             "will use local thread for commit and append");
-        bg_commit_thread_ = std::thread(std::bind(&raft_server::commit_in_bg, this));
-
+        p_in("global manager does not exist; using local thread for append");
         bg_append_ea_ = new EventAwaiter();
         bg_append_thread_ = std::thread(std::bind(&raft_server::append_entries_in_bg, this));
     }
@@ -337,11 +358,8 @@ raft_server::~raft_server() {
 
     recur_lock(lock_);
     stopping_ = true;
-    std::unique_lock<std::mutex> commit_lock(commit_cv_lock_);
-    commit_cv_.notify_all();
+    commit_baton_.post();
     std::unique_lock<std::mutex> lock(ready_to_stop_cv_lock_);
-    commit_lock.unlock();
-    commit_lock.release();
     ready_to_stop_cv_.wait_for( lock,
                                 std::chrono::milliseconds(10),
                                 [this](){ return commit_bg_stopped_.load(); } );
@@ -489,15 +507,13 @@ void raft_server::shutdown() {
         snapshot_io_mgr::instance().drop_reqs(this);
     }
 
-    // Terminate background commit thread.
+    // Terminate the commit_loop coroutine.
     {   recur_lock(lock_);
         stopping_ = true;
-        {   std::unique_lock<std::mutex> commit_lock(commit_cv_lock_);
-            commit_cv_.notify_all();
-        }
+        commit_baton_.post();
     }
 
-    p_in("sent stop signal to the commit thread.");
+    p_in("sent stop signal to the commit_loop coroutine.");
 
     // Cancel all scheduler tasks.
     // TODO: how do we guarantee all tasks are done?
@@ -505,15 +521,18 @@ void raft_server::shutdown() {
 
     p_in("cancelled all schedulers.");
 
-    // Wait until background commit thread terminates.
+    // Wait until the commit_loop coroutine completes. The bool gives early progress; the SemiFuture::wait() then
+    // blocks until folly's executor has fully unwound the coroutine frame (closes the use-after-free window
+    // between commit_loop setting the bool and the executor releasing the task).
     while (!commit_bg_stopped_) {
-        {   std::unique_lock<std::mutex> commit_lock(commit_cv_lock_);
-            commit_cv_.notify_all();
-        }
+        commit_baton_.post();
         std::this_thread::yield();
     }
+    if (commit_loop_future_.valid()) {
+        std::move(commit_loop_future_).wait();
+    }
 
-    p_in("commit thread stopped.");
+    p_in("commit_loop coroutine stopped.");
 
     drop_all_pending_commit_elems();
 
@@ -541,12 +560,8 @@ void raft_server::shutdown() {
         reset_srv_to_leave();
     }
 
-    // Wait for BG commit thread.
-    if (bg_commit_thread_.joinable()) {
-        bg_commit_thread_.join();
-    }
-
-    p_in("joined terminated commit thread.");
+    // No bg_commit_thread_ to join — commit_loop is a coroutine on main_executor_; its termination was awaited via
+    // commit_bg_stopped_ above.
 
     while (bg_append_ea_ && !append_bg_stopped_) {
         bg_append_ea_->invoke();
@@ -758,14 +773,15 @@ size_t raft_server::get_num_stale_peers() {
     return count;
 }
 
-ptr<resp_msg> raft_server::process_req(req_msg& req,
-                                       const req_ext_params& ext_params) {
+folly::coro::Task<ptr<resp_msg>>
+raft_server::process_req(req_msg& req,
+                         const req_ext_params& ext_params) {
     cb_func::Param param(id_, leader_);
     param.ctx = &req;
     CbReturnCode rc = ctx_->cb_func_.call(cb_func::ProcessReq, &param);
     if (rc == CbReturnCode::ReturnNull) {
         p_wn("by callback, return null");
-        return nullptr;
+        co_return nullptr;
     }
 
     p_db( "Receive a %s message from %d with LastLogIndex=%" PRIu64 ", "
@@ -783,12 +799,14 @@ ptr<resp_msg> raft_server::process_req(req_msg& req,
     if (stopping_) {
         // Shutting down, ignore all incoming messages.
         p_wn("stopping, return null");
-        return nullptr;
+        co_return nullptr;
     }
 
     if ( req.get_type() == msg_type::client_request ) {
-        // Client request doesn't need to go through below process.
-        return handle_cli_req_prelock(req, ext_params);
+        // Client request doesn't need to go through below process. handle_cli_req_prelock is still sync — it does
+        // only in-memory work on the leader (validate, quick_append, register cmd_result, fan out via
+        // request_append_entries_for_all).  Plain return; no co_await needed.
+        co_return handle_cli_req_prelock(req, ext_params);
     }
 
     recur_lock(lock_);
@@ -823,16 +841,16 @@ ptr<resp_msg> raft_server::process_req(req_msg& req,
             cb_func::ReturnCode rc =
                 ctx_->cb_func_.call(cb_func::ReceivedAppendEntriesReq, &param);
             if (rc != cb_func::ReturnCode::Ok) {
-                return nullptr;
+                co_return nullptr;
             }
         }
-        resp = handle_append_entries(req);
+        resp = co_await handle_append_entries(req);
         {
             cb_func::Param param(id_, leader_, req.get_src(), resp.get());
             cb_func::ReturnCode rc =
                 ctx_->cb_func_.call(cb_func::SentAppendEntriesResp, &param);
             if (rc != cb_func::ReturnCode::Ok) {
-                return nullptr;
+                co_return nullptr;
             }
         }
 
@@ -866,7 +884,7 @@ ptr<resp_msg> raft_server::process_req(req_msg& req,
               resp->get_next_idx() );
     }
 
-    return resp;
+    co_return resp;
 }
 
 void raft_server::reset_peer_info() {
