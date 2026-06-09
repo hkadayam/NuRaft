@@ -271,7 +271,7 @@ int add_node_error_cases_test() {
                                 ( 0, buf, log_val_type::cluster_server ) );
             req->log_entries().push_back(log);
         }
-        c_net->findClient(s1_addr)->send( req, bad_req_handler );
+        c_net->findClient(s1_addr)->send( req, group_id_t{}, bad_req_handler );
         c_net->execReqResp();
     }
     CHK_TRUE(invoked.load());
@@ -287,7 +287,7 @@ int add_node_error_cases_test() {
         ptr<log_entry> log( cs_new<log_entry>
                             ( 0, buf, log_val_type::conf ) );
         req->log_entries().push_back(log);
-        c_net->findClient(s1_addr)->send( req, bad_req_handler );
+        c_net->findClient(s1_addr)->send( req, group_id_t{}, bad_req_handler );
         c_net->execReqResp();
     }
     CHK_TRUE(invoked.load());
@@ -365,7 +365,7 @@ int add_node_error_cases_test() {
         ptr<log_entry> log( cs_new<log_entry>
                             ( 0, buf, log_val_type::cluster_server ) );
         req->log_entries().push_back(log);
-        c_net->findClient(s2_addr)->send( req, nl_handler );
+        c_net->findClient(s2_addr)->send( req, group_id_t{}, nl_handler );
         c_net->execReqResp();
     }
     CHK_TRUE(invoked.load());
@@ -581,7 +581,7 @@ int remove_node_error_cases_test() {
                                 ( 0, buf, log_val_type::cluster_server ) );
             req->log_entries().push_back(log);
         }
-        c_net->findClient(s1_addr)->send( req, bad_req_handler );
+        c_net->findClient(s1_addr)->send( req, group_id_t{}, bad_req_handler );
         c_net->execReqResp();
     }
     CHK_TRUE(invoked.load());
@@ -607,7 +607,7 @@ int remove_node_error_cases_test() {
         buf->pos(0);
         ptr<log_entry> log(cs_new<log_entry>(0, buf, log_val_type::cluster_server));
         req->log_entries().push_back(log);
-        c_net->findClient(s2_addr)->send( req, nl_handler );
+        c_net->findClient(s2_addr)->send( req, group_id_t{}, nl_handler );
         c_net->execReqResp();
     }
     CHK_TRUE(invoked.load());

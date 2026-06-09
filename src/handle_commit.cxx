@@ -334,8 +334,6 @@ raft_server::commit_app_log(ulong idx_to_commit,
                             ptr<log_entry>& le,
                             bool need_to_handle_commit_elem) {
     ptr<buffer> ret_value = nullptr;
-    ptr<buffer> buf = le->get_buf_ptr();
-    buf->pos(0);
     ulong sm_idx = idx_to_commit;
     ulong pc_idx = precommit_index_.load();
     if (pc_idx < sm_idx) {
@@ -346,8 +344,7 @@ raft_server::commit_app_log(ulong idx_to_commit,
         ctx_->state_mgr_->system_exit(raft_err::N23_precommit_order_inversion);
         _sys_exit(-1);
     }
-    ret_value = co_await state_machine_->commit_ext(
-        state_machine::ext_op_params(sm_idx, buf));
+    ret_value = co_await state_machine_->commit_ext_chained(sm_idx, le->bufs());
     if (ret_value) ret_value->pos(0);
 
     auto params = ctx_->get_params();

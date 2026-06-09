@@ -25,22 +25,33 @@ limitations under the License.
 #include "pp_util.hxx"
 #include "ptr.hxx"
 
+#include <functional>
 #include <string>
 
 namespace nuraft {
 
 class buffer {
-    buffer() = delete;
     __nocopy__(buffer);
 
 public:
     /**
-     * Allocate a new memory buffer with given size.
+     * Allocate a new memory buffer with given size. Data bytes are co-allocated immediately after the
+     * buffer header in a single allocation.
      *
      * @param size Size of memory to allocate.
      * @return buffer instance.
      */
     static ptr<buffer> alloc(const size_t size);
+
+    /**
+     * Wrap externally-owned memory in a buffer without copying. On destruction, free_fn(data) is invoked;
+     * the deleter typically captures the source byte holder by-value (e.g., an IoBlobSafe) so the underlying
+     * bytes stay alive until the buffer is dropped. Both alloc'd and take_ownership'd buffers have identical
+     * in-memory shape; cleanup is dispatched via the ptr<buffer>'s custom deleter.
+     */
+    static ptr<buffer> take_ownership(byte* data,
+                                      size_t size,
+                                      std::function<void(byte*)> free_fn);
 
     /**
      * Copy the data in the given buffer starting from the current position.
@@ -266,6 +277,14 @@ public:
      * @param len Length of the byte array.
      */
     void put_raw(const byte* ba, size_t len);
+
+private:
+    buffer(byte* data, uint32_t size, uint32_t pos)
+        : data_(data), size_(size), pos_(pos) {}
+
+    byte*    data_;
+    uint32_t size_;
+    uint32_t pos_;
 };
 
 std::ostream& operator << (std::ostream& out, buffer& buf);

@@ -204,6 +204,27 @@ ulong inmem_log_store::term_at(ulong index) {
     return term;
 }
 
+// Per-entry on-disk encoding: [u64 term][u8 val_type][raw payload bytes]. The buffer's internal layout is
+// in-memory only, so we encode and decode the fields explicitly here rather than relying on log_entry to
+// own a wire format it doesn't need.
+static ptr<buffer> encode_log_entry(log_entry& le) {
+    buffer& src = le.get_buf();
+    src.pos(0);
+    ptr<buffer> buf = buffer::alloc(sizeof(ulong) + sizeof(char) + src.size());
+    buf->put(le.get_term());
+    buf->put(static_cast<byte>(le.get_val_type()));
+    buf->put(src);
+    buf->pos(0);
+    return buf;
+}
+
+static ptr<log_entry> decode_log_entry(buffer& buf) {
+    ulong term = buf.get_ulong();
+    log_val_type t = static_cast<log_val_type>(buf.get_byte());
+    ptr<buffer> data = buffer::copy(buf);
+    return cs_new<log_entry>(term, data, t);
+}
+
 ptr<buffer> inmem_log_store::pack(ulong index, int32 cnt) {
     std::vector< ptr<buffer> > logs;
 
@@ -214,7 +235,7 @@ ptr<buffer> inmem_log_store::pack(ulong index, int32 cnt) {
             le = logs_[ii];
         }
         assert(le.get());
-        ptr<buffer> buf = le->serialize();
+        ptr<buffer> buf = encode_log_entry(*le);
         size_total += buf->size();
         logs.push_back( buf );
     }
@@ -245,7 +266,7 @@ void inmem_log_store::apply_pack(ulong index, buffer& pack) {
         ptr<buffer> buf_local = buffer::alloc(buf_size);
         pack.get(buf_local);
 
-        ptr<log_entry> le = log_entry::deserialize(*buf_local);
+        ptr<log_entry> le = decode_log_entry(*buf_local);
         {   std::lock_guard<std::mutex> l(logs_lock_);
             logs_[cur_idx] = le;
         }

@@ -197,7 +197,7 @@ int snapshot_sync_req_zero_buffer_test(bool done) {
     return 0;
 }
 
-static int compare_log_entries(const ptr<log_entry>& e1, const ptr<log_entry>& e2) {
+[[maybe_unused]] static int compare_log_entries(const ptr<log_entry>& e1, const ptr<log_entry>& e2) {
     CHK_EQ(e1->get_term(), e2->get_term());
     CHK_EQ(e1->get_val_type(), e2->get_val_type());
     CHK_EQ(e1->get_buf().size(), e2->get_buf().size());
@@ -210,31 +210,64 @@ static int compare_log_entries(const ptr<log_entry>& e1, const ptr<log_entry>& e
 }
 
 int log_entry_test() {
+    // Single-buffer ctor — basic accessors + crc.
     ptr<buffer> data = buffer::alloc(24 + rnd() % 100);
     for (size_t i = 0; i < data->size(); ++i) {
         data->put( static_cast<byte>( rnd() % 255 ) );
     }
+    uint64_t term  = long_val( rnd() );
+    auto     vtype = static_cast<log_val_type>(1 + rnd() % 5);
+    ptr<log_entry> entry = cs_new<log_entry>(term, data, vtype);
 
-    ptr<log_entry> entry = cs_new<log_entry>
-                           ( long_val( rnd() ),
-                             data,
-                             static_cast<log_val_type>(1 + rnd() % 5) );
-    ptr<buffer> buf2 = entry->serialize();
-    CHK_Z(compare_log_entries(entry, log_entry::deserialize(*buf2)));
+    CHK_EQ(entry->get_term(), term);
+    CHK_EQ(entry->get_val_type(), vtype);
+    CHK_EQ(entry->bufs().size(), 1u);
+    CHK_EQ(entry->total_size(), data->size());
+    CHK_TRUE(entry->has_crc32());
+    CHK_EQ(entry->get_crc32(), crc32_8(data->data_begin(), data->size(), 0));
+    // get_buf() / get_buf_ptr() should return the single buffer without coalescing.
+    CHK_EQ(&entry->get_buf(), data.get());
+    CHK_EQ(entry->get_buf_ptr().get(), data.get());
 
-    // Change the data buffer in log_entry and check if everything is equal
+    // change_buf — crc must be recomputed over the new bytes.
     ptr<buffer> data2 = buffer::alloc(24 + rnd() % 100);
     for (size_t i = 0; i < data2->size(); ++i) {
         data2->put(static_cast<byte>( rnd() % 255) );
     }
-    uint32_t new_crc = crc32_8(data2->data_begin(),
-                               data2->size(),
-                               0);
+    uint32_t new_crc = crc32_8(data2->data_begin(), data2->size(), 0);
     entry->change_buf(data2);
-    buf2 = entry->serialize();
-    CHK_Z(compare_log_entries(entry, log_entry::deserialize(*buf2)));
-
+    CHK_EQ(entry->total_size(), data2->size());
     CHK_EQ(new_crc, entry->get_crc32());
+
+    // Chain ctor — multi-part payload. Verify total_size, bufs() membership, and that get_buf() coalesces
+    // the chain into a contiguous buffer with the same bytes in order.
+    ptr<buffer> a = buffer::alloc(7);
+    ptr<buffer> b = buffer::alloc(11);
+    ptr<buffer> c = buffer::alloc(5);
+    for (size_t i = 0; i < a->size(); ++i) { a->put(static_cast<byte>(0x10 + i)); }
+    for (size_t i = 0; i < b->size(); ++i) { b->put(static_cast<byte>(0x40 + i)); }
+    for (size_t i = 0; i < c->size(); ++i) { c->put(static_cast<byte>(0x80 + i)); }
+    std::vector< ptr<buffer> > parts{a, b, c};
+    ptr<log_entry> chained = cs_new<log_entry>(term, parts, vtype);
+
+    CHK_EQ(chained->bufs().size(), 3u);
+    CHK_EQ(chained->total_size(), a->size() + b->size() + c->size());
+
+    // Force a coalesce via get_buf() and verify the bytes line up.
+    buffer& coalesced = chained->get_buf();
+    CHK_EQ(coalesced.size(), a->size() + b->size() + c->size());
+    coalesced.pos(0);
+    a->pos(0); b->pos(0); c->pos(0);
+    for (size_t i = 0; i < a->size(); ++i) {
+        CHK_EQ(coalesced.get_byte(), a->get_byte());
+    }
+    for (size_t i = 0; i < b->size(); ++i) {
+        CHK_EQ(coalesced.get_byte(), b->get_byte());
+    }
+    for (size_t i = 0; i < c->size(); ++i) {
+        CHK_EQ(coalesced.get_byte(), c->get_byte());
+    }
+
     return 0;
 }
 

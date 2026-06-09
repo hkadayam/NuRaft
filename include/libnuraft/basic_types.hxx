@@ -21,6 +21,7 @@ limitations under the License.
 #ifndef _BASIC_TYPES_HXX_
 #define _BASIC_TYPES_HXX_
 
+#include <array>
 #include <cstdint>
 
 namespace nuraft {
@@ -32,6 +33,11 @@ typedef unsigned char byte;
 typedef uint16_t ushort;
 typedef uint32_t uint;
 typedef int32_t int32;
+
+// Multi-group identifier carried across RPC boundaries. Embedders that run more than one raft group per node use
+// this to route inbound frames to the right raft_server. 16 bytes — fits a v4 UUID with no allocation. Defaults to
+// all-zeros for single-group use cases that can ignore it.
+using group_id_t = std::array<uint8_t, 16>;
 
 }
 

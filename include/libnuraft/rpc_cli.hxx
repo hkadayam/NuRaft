@@ -22,6 +22,7 @@ limitations under the License.
 #define _RPC_CLI_HXX_
 
 #include "async.hxx"
+#include "basic_types.hxx"
 #include "req_msg.hxx"
 #include "resp_msg.hxx"
 #include "rpc_exception.hxx"
@@ -40,7 +41,13 @@ class rpc_client {
     __interface_body__(rpc_client);
 
 public:
+    /**
+     * Send a raft request. `group_id` identifies which raft group the request belongs to and rides the wire so
+     * a multi-group embedder can demux on the receiving side to the correct raft_server. Implementations that
+     * don't multiplex groups (the legacy asio client, single-group apps) may ignore it.
+     */
     virtual void send(ptr<req_msg>& req,
+                      group_id_t const& group_id,
                       rpc_handler& when_done,
                       uint64_t send_timeout_ms = 0) = 0;
 

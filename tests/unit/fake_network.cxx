@@ -356,6 +356,7 @@ FakeClient::FakeClient(FakeNetwork* mother,
 FakeClient::~FakeClient() {}
 
 void FakeClient::send(ptr<req_msg>& req,
+                      group_id_t const& /*group_id*/,
                       rpc_handler& when_done,
                       uint64_t /*send_timeout_ms*/)
 {

@@ -242,7 +242,7 @@ public:
                 req,
                 std::placeholders::_1,
                 std::placeholders::_2);
-            client_->send(req, h, timeout_ms);
+            client_->send(req, group_id_t{}, h, timeout_ms);
             stream_stat.sent_log_index_++;
             pp.update(stream_stat.sent_log_index_);
             count--;

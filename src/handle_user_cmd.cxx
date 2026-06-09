@@ -399,7 +399,7 @@ ptr< cmd_result< ptr<buffer> > > raft_server::send_msg_to_leader
                                      rpc_cli,
                                      std::placeholders::_1,
                                      std::placeholders::_2 );
-    rpc_cli->send(req, handler, params->auto_forwarding_req_timeout_);
+    rpc_cli->send(req, ctx_->group_id_, handler, params->auto_forwarding_req_timeout_);
 
     if (params->return_method_ == raft_params::blocking) {
         presult->get();
@@ -454,7 +454,7 @@ void raft_server::auto_fwd_release_rpc_cli( ptr<auto_fwd_pkg> cur_pkg,
             // Should be unlocked before calling `send`, as resp handler can be
             // invoked in the same thread in case of error.
             l.unlock();
-            rpc_cli->send(entry.req, handler, params->auto_forwarding_req_timeout_);
+            rpc_cli->send(entry.req, ctx_->group_id_, handler, params->auto_forwarding_req_timeout_);
 
         } else {
             // If no request is waiting, put the connection back to idle list.

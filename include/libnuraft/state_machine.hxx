@@ -30,6 +30,7 @@ limitations under the License.
 #include <folly/coro/Task.h>
 
 #include <unordered_map>
+#include <vector>
 
 namespace nuraft {
 
@@ -72,6 +73,32 @@ public:
      */
     virtual folly::coro::Task<ptr<buffer>> commit_ext(const ext_op_params& params) {
         co_return co_await commit(params.log_idx, *params.data);
+    }
+
+    /**
+     * Chain-aware variant of `commit_ext`. Delivers the log entry's payload as a list of buffers (size 1 for
+     * legacy single-buffer entries; size > 1 for multi-part payloads constructed via the log_entry chain
+     * ctor). State machines that want to consume the chain directly (e.g., to forward an externally-owned
+     * bulk-data part to storage without coalescing) should override this method. Default impl coalesces and
+     * delegates to commit_ext.
+     */
+    virtual folly::coro::Task<ptr<buffer>>
+    commit_ext_chained(ulong log_idx, std::vector< ptr<buffer> > const& bufs) {
+        if (bufs.empty()) { co_return nullptr; }
+        ptr<buffer> coalesced;
+        if (bufs.size() == 1) {
+            coalesced = bufs[0];
+        } else {
+            size_t total = 0;
+            for (auto& b : bufs) { if (b) { total += b->size(); } }
+            coalesced = buffer::alloc(total);
+            for (auto& b : bufs) {
+                if (b) { b->pos(0); coalesced->put(*b); }
+            }
+        }
+        if (coalesced) { coalesced->pos(0); }
+        ext_op_params p(log_idx, coalesced);
+        co_return co_await commit_ext(p);
     }
 
     /**

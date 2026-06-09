@@ -42,6 +42,7 @@ public:
           timer_task<int32>::executor& hb_exec,
           ptr<logger>& logger )
         : config_(config)
+        , group_id_(ctx.group_id_)
         , scheduler_(ctx.scheduler_)
         , rpc_( ctx.rpc_cli_factory_->create_client(config->get_endpoint()) )
         , current_hb_interval_( ctx.get_params()->heart_beat_interval_ )
@@ -394,6 +395,12 @@ private:
      * Information (config) of this server.
      */
     ptr<srv_config> config_;
+
+    /**
+     * Identifier of the raft group this peer belongs to. Copied from the owning context at construction time and
+     * stamped into every outbound RPC frame so the receiving node can demux to the right raft_server.
+     */
+    group_id_t group_id_;
 
     /**
      * Heartbeat scheduler for this server.

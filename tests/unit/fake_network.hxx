@@ -147,7 +147,10 @@ public:
 
     ~FakeClient();
 
-    void send(ptr<req_msg>& req, rpc_handler& when_done, uint64_t send_timeout_ms = 0);
+    void send(ptr<req_msg>& req,
+              group_id_t const& group_id,
+              rpc_handler& when_done,
+              uint64_t send_timeout_ms = 0);
 
     void dropPackets();
 

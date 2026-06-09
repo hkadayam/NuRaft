@@ -21,6 +21,7 @@ limitations under the License.
 #ifndef _CONTEXT_HXX_
 #define _CONTEXT_HXX_
 
+#include "basic_types.hxx"
 #include "callback.hxx"
 #include "pp_util.hxx"
 #include "ptr.hxx"
@@ -47,7 +48,8 @@ public:
             ptr<rpc_client_factory> cli_factory,
             ptr<delayed_task_scheduler> scheduler,
             const raft_params& params,
-            global_mgr* custom_global_mgr = nullptr)
+            global_mgr* custom_global_mgr = nullptr,
+            group_id_t group_id = {})
         : state_mgr_(std::move(mgr))
         , state_machine_(std::move(m))
         , rpc_listener_(std::move(listener))
@@ -55,7 +57,8 @@ public:
         , rpc_cli_factory_(std::move(cli_factory))
         , scheduler_(std::move(scheduler))
         , params_(cs_new<raft_params>(params))
-        , custom_global_mgr_(custom_global_mgr) {}
+        , custom_global_mgr_(custom_global_mgr)
+        , group_id_(group_id) {}
 
     /**
      * Register an event callback function.
@@ -137,6 +140,13 @@ public:
      *  The lifecycle of this object must be managed by the user externally.
      */
     global_mgr* custom_global_mgr_;
+
+    /**
+     * Identifier for the raft group this server participates in. Carried through to every outbound RPC frame so
+     * a multi-group embedder can route inbound RPCs to the correct raft_server. Defaults to all-zeros for the
+     * single-group case where the wire-level group_id is ignored.
+     */
+    group_id_t group_id_{};
 
     /**
      * Lock.

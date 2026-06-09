@@ -25,143 +25,264 @@ limitations under the License.
 #include "buffer.hxx"
 #include "log_val_type.hxx"
 #include "ptr.hxx"
+
+#include <folly/small_vector.h>
+
 #include <cstdint>
+#include <cstring>
+#include <vector>
 
 #ifdef _NO_EXCEPTION
 #include <cassert>
 #endif
 #include <stdexcept>
 
+// Defined in src/crc32.cxx with C linkage. Forward-declared here so the inline log_entry ctors and
+// change_buf can compute the CRC over the entry's payload without pulling in the private crc32.hxx header.
+extern "C" uint32_t crc32_8(const void* data, size_t len, uint32_t prev_value);
+
 namespace nuraft {
+
+// Chain type for log_entry's bufs_. bufs_[0] is always the 9-byte [term | val_type] header (auto-allocated
+// by composing ctors); bufs_[1..] are value parts. small_vector with 4 inline slots avoids heap allocation
+// for the common case (header + 1-3 value parts).
+using log_entry_chain = folly::small_vector< ptr<buffer>, 4 >;
 
 class log_entry {
 public:
+    // 9-byte header at the start of bufs_[0]: [term (8B) | val_type (1B)]. After §11, term and val_type live
+    // here instead of as separate members — same bytes feed the wire/disk record and the in-memory entry,
+    // so a serialized record wraps zero-copy into a log_entry via from_serialized().
+    static constexpr size_t kHdrSize = sizeof(uint64_t) + sizeof(uint8_t);
+
+    // Single-value composing ctor. Allocates a 9-byte header buf, sets bufs_ = [hdr, value_buf]. Existing
+    // call sites in nuraft that construct log_entries from a single buffer keep working unchanged.
     log_entry(ulong term,
-              const ptr<buffer>& buff,
+              const ptr<buffer>& value_buf,
               log_val_type value_type = log_val_type::app_log,
               uint64_t log_timestamp = 0,
               bool has_crc32 = false,
               uint32_t crc32 = 0,
-              bool compute_crc = true);
+              bool compute_crc = true)
+        : timestamp_us_(log_timestamp)
+        , has_crc32_(has_crc32)
+        , crc32_(crc32)
+    {
+        auto hdr = buffer::alloc(kHdrSize);
+        write_header(*hdr, term, value_type);
+        bufs_.push_back(hdr);
+        if (value_buf) { bufs_.push_back(value_buf); }
+        if (compute_crc && !has_crc32) {
+            crc32_ = compute_chain_crc();
+            has_crc32_ = true;
+        }
+    }
+
+    // Chain composing ctor. Allocates a 9-byte header buf, sets bufs_ = [hdr, *value_bufs]. Used by senders
+    // that ship multi-part payloads zero-copy (e.g., ReplicaSet::write — ReplLogHeader + value).
+    log_entry(ulong term,
+              log_entry_chain value_bufs,
+              log_val_type value_type = log_val_type::app_log,
+              uint64_t log_timestamp = 0,
+              bool has_crc32 = false,
+              uint32_t crc32 = 0,
+              bool compute_crc = true)
+        : timestamp_us_(log_timestamp)
+        , has_crc32_(has_crc32)
+        , crc32_(crc32)
+    {
+        auto hdr = buffer::alloc(kHdrSize);
+        write_header(*hdr, term, value_type);
+        bufs_.push_back(hdr);
+        for (auto& b : value_bufs) { bufs_.push_back(std::move(b)); }
+        if (compute_crc && !has_crc32) {
+            crc32_ = compute_chain_crc();
+            has_crc32_ = true;
+        }
+    }
+
+    // Convenience overload — accepts std::vector for legacy callers (tests, examples) that already build
+    // a vector of bufs. Body forwards to the small_vector chain ctor.
+    log_entry(ulong term,
+              std::vector< ptr<buffer> > const& value_bufs,
+              log_val_type value_type = log_val_type::app_log,
+              uint64_t log_timestamp = 0,
+              bool has_crc32 = false,
+              uint32_t crc32 = 0,
+              bool compute_crc = true)
+        : log_entry(term, log_entry_chain(value_bufs.begin(), value_bufs.end()),
+                    value_type, log_timestamp, has_crc32, crc32, compute_crc) {}
+
+    // Internal-use tag for from_serialized's std::make_shared path — keeps construction via the wrap ctor
+    // out of casual reach.
+    struct serialized_tag { explicit serialized_tag() = default; };
+
+    // Wrap ctor (use via from_serialized). `serialized` already contains [term (8B) | val_type (1B) |
+    // value bytes] in one contiguous slab — typically take_ownership'd from disk read or wire decode.
+    // bufs_ ends up as a single element pointing at the serialized buf. Zero copy.
+    log_entry(serialized_tag,
+              ptr<buffer> serialized,
+              uint64_t log_timestamp,
+              bool has_crc32,
+              uint32_t crc32)
+        : timestamp_us_(log_timestamp)
+        , has_crc32_(has_crc32)
+        , crc32_(crc32)
+    {
+        bufs_.push_back(std::move(serialized));
+    }
+
+    // Zero-copy factory for the wrap form. Caller hands us a contiguous serialized buf (header + value);
+    // we point bufs_[0] at it directly.
+    static ptr<log_entry> from_serialized(ptr<buffer> serialized,
+                                          uint64_t log_timestamp = 0,
+                                          bool has_crc32 = false,
+                                          uint32_t crc32 = 0) {
+        return cs_new<log_entry>(serialized_tag{}, std::move(serialized),
+                                  log_timestamp, has_crc32, crc32);
+    }
 
     __nocopy__(log_entry);
 
 public:
     ulong get_term() const {
-        return term_;
+        ulong t;
+        std::memcpy(&t, bufs_[0]->data_begin(), sizeof(ulong));
+        return t;
     }
 
     void set_term(ulong term) {
-        term_ = term;
+        std::memcpy(bufs_[0]->data_begin(), &term, sizeof(ulong));
     }
 
     log_val_type get_val_type() const {
-        return value_type_;
+        return static_cast< log_val_type >(bufs_[0]->data_begin()[sizeof(ulong)]);
     }
 
     bool is_buf_null() const {
-        return (buff_.get()) ? false : true;
+        // No value bytes — either single-buf form is header-only, or multi-buf form has no value parts.
+        if (bufs_.size() == 1) { return bufs_[0]->size() == kHdrSize; }
+        return bufs_.size() < 2 || !bufs_[1];
     }
 
     buffer& get_buf() const {
-        // We accept nil buffer, but in that case,
-        // the get_buf() shouldn't be called, throw runtime exception
-        // instead of having segment fault (AV on Windows)
-        if (!buff_) {
+        if (is_buf_null()) {
 #ifndef _NO_EXCEPTION
-            throw std::runtime_error("get_buf cannot be called for a log_entry "
-                                     "with nil buffer");
+            throw std::runtime_error("get_buf cannot be called for a log_entry with nil buffer");
 #else
             assert(0);
 #endif
         }
-
-        return *buff_;
+        return *get_value_view();
     }
 
     ptr<buffer> get_buf_ptr() const {
-        return buff_;
+        if (is_buf_null()) { return ptr<buffer>(); }
+        return get_value_view();
     }
 
-    void change_buf(const ptr<buffer>& buff);
+    // Direct access to the chain — bufs_[0] is the header, bufs_[1..] are value parts. Used by senders that
+    // ship the entry zero-copy (folly_rpc_client encode loop) and by the commit pipeline that hands the
+    // chain to state_machine::commit_ext_chained.
+    log_entry_chain const& bufs() const { return bufs_; }
 
-    uint64_t get_timestamp() const {
-        return timestamp_us_;
+    // Sum of all chain parts (including the 9-byte header). Used on the wire as the per-entry payload
+    // length the decoder reads to take_ownership over the contiguous region.
+    size_t total_size() const {
+        size_t total = 0;
+        for (auto& b : bufs_) {
+            if (b) { total += b->size(); }
+        }
+        return total;
     }
 
-    void set_timestamp(uint64_t t) {
-        timestamp_us_ = t;
+    // Replace the chain with a single contiguous buf whose bytes ARE the concatenation of the original chain
+    // (header + value parts in order). Equivalent to the from_serialized state. Used by storage paths that
+    // need to coalesce a chain exceeding a downstream scatter-gather limit (e.g., HomeRaftLogStore::append
+    // when the entry has more parts than LogBlob::kMaxParts) — the coalesced buf is kept alive by sticking
+    // it on the entry itself, which the caller's cache then keeps alive across in-flight flushes.
+    //
+    // The bytes ARE identical to what bufs_ contained, so get_term/get_val_type/CRC stay correct without
+    // recomputation.
+    void replace_with_coalesced(ptr<buffer> coalesced) {
+        bufs_.clear();
+        bufs_.push_back(std::move(coalesced));
+        value_view_.reset();
     }
 
-    bool has_crc32() const {
-        return has_crc32_;
+    // Replace the value chain while preserving the header in bufs_[0]. After: bufs_ = [hdr, new_value_buf].
+    // In the from_serialized state (size==1), the embedded header gets copied into a fresh 9-byte buf so the
+    // new value can be installed independently.
+    void change_buf(const ptr<buffer>& new_value_buf) {
+        if (bufs_.size() == 1) {
+            auto hdr_copy = buffer::alloc(kHdrSize);
+            std::memcpy(hdr_copy->data_begin(), bufs_[0]->data_begin(), kHdrSize);
+            bufs_.clear();
+            bufs_.push_back(hdr_copy);
+        } else {
+            while (bufs_.size() > 1) { bufs_.pop_back(); }
+        }
+        value_view_.reset();
+        if (new_value_buf) { bufs_.push_back(new_value_buf); }
+        if (has_crc32_) { crc32_ = compute_chain_crc(); }
     }
 
-    uint32_t get_crc32() const {
-        return crc32_;
-    }
+    uint64_t get_timestamp() const { return timestamp_us_; }
+    void set_timestamp(uint64_t t) { timestamp_us_ = t; }
 
-    void set_crc32(uint32_t crc) {
-        crc32_ = crc;
-    }
-
-    ptr<buffer> serialize() {
-        buff_->pos(0);
-        ptr<buffer> buf = buffer::alloc( sizeof(ulong) +
-                                         sizeof(char) +
-                                         buff_->size() );
-        buf->put(term_);
-        buf->put( (static_cast<byte>(value_type_)) );
-        buf->put(*buff_);
-        buf->pos(0);
-        return buf;
-    }
-
-    static ptr<log_entry> deserialize(buffer& buf) {
-        ulong term = buf.get_ulong();
-        log_val_type t = static_cast<log_val_type>(buf.get_byte());
-        ptr<buffer> data = buffer::copy(buf);
-        return cs_new<log_entry>(term, data, t);
-    }
-
-    static ulong term_in_buffer(buffer& buf) {
-        ulong term = buf.get_ulong();
-        buf.pos(0); // reset the position
-        return term;
-    }
+    bool has_crc32() const { return has_crc32_; }
+    uint32_t get_crc32() const { return crc32_; }
+    void set_crc32(uint32_t crc) { crc32_ = crc; }
 
 private:
-    /**
-     * The term number when this log entry was generated.
-     */
-    ulong term_;
+    static void write_header(buffer& hdr, ulong term, log_val_type vtype) {
+        auto* p = hdr.data_begin();
+        std::memcpy(p, &term, sizeof(ulong));
+        p[sizeof(ulong)] = static_cast< uint8_t >(vtype);
+    }
 
-    /**
-     * Type of this log entry.
-     */
-    log_val_type value_type_;
+    uint32_t compute_chain_crc() const {
+        uint32_t c = 0;
+        for (auto& b : bufs_) {
+            if (b) { c = crc32_8(b->data_begin(), b->size(), c); }
+        }
+        return c;
+    }
 
-    /**
-     * Actual data that this log entry carries.
-     */
-    ptr<buffer> buff_;
+    // Lazy value-only view. For the single-buf (from_serialized) form, take_ownership wraps bufs_[0] at
+    // offset kHdrSize — the deleter captures bufs_[0] to keep the source bytes alive. For the multi-buf
+    // composing form, coalesces bufs_[1..] into a freshly allocated buffer.
+    ptr<buffer> get_value_view() const {
+        if (value_view_) { return value_view_; }
+        if (bufs_.size() == 1) {
+            auto src = bufs_[0];
+            value_view_ = buffer::take_ownership(
+                src->data_begin() + kHdrSize, src->size() - kHdrSize,
+                [held = src](byte*) noexcept { (void)held; });
+        } else {
+            size_t value_size = 0;
+            for (size_t i = 1; i < bufs_.size(); ++i) {
+                if (bufs_[i]) { value_size += bufs_[i]->size(); }
+            }
+            value_view_ = buffer::alloc(value_size);
+            for (size_t i = 1; i < bufs_.size(); ++i) {
+                if (bufs_[i]) {
+                    bufs_[i]->pos(0);
+                    value_view_->put(*bufs_[i]);
+                }
+            }
+            value_view_->pos(0);
+        }
+        return value_view_;
+    }
 
-    /**
-     * The timestamp (since epoch) when this log entry was generated
-     * in microseconds. Used only when `replicate_log_timestamp_` in
-     * `asio_service_options` is set.
-     */
-    uint64_t timestamp_us_;
-
-    /**
-     * CRC32 checksum of this log entry.
-     * Used only when `crc_on_payload` in `asio_service_options` is set.
-     */
-    bool has_crc32_;
-    uint32_t crc32_;
+    log_entry_chain bufs_;
+    mutable ptr<buffer> value_view_;
+    uint64_t timestamp_us_{0};
+    bool has_crc32_{false};
+    uint32_t crc32_{0};
 };
 
 }
 
 #endif //_LOG_ENTRY_HXX_
-

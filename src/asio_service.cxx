@@ -1240,9 +1240,12 @@ public:
     }
 
     virtual void send(ptr<req_msg>& req,
+                      group_id_t const& /*group_id*/,
                       rpc_handler& when_done,
                       uint64_t send_timeout_ms = 0) __override__
     {
+        // Legacy asio transport does not multiplex raft groups on a single connection (one client per server,
+        // one raft_server per process), so group_id is accepted to satisfy the interface but not put on the wire.
         if (impl_->get_options().streaming_mode_) {
             pre_send(req, when_done, send_timeout_ms);
         } else {

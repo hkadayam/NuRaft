@@ -62,7 +62,7 @@ void peer::send_req( ptr<peer> myself,
     size_t req_size_bytes = 0;
     if (req->get_type() == append_entries_request) {
         for (auto& entry: req->log_entries()) {
-            req_size_bytes += entry->get_buf_ptr()->size();
+            req_size_bytes += entry->total_size();
         }
     }
 
@@ -79,7 +79,7 @@ void peer::send_req( ptr<peer> myself,
                       std::placeholders::_2 );
     if (rpc_local) {
         myself->bytes_in_flight_add(req_size_bytes);
-        rpc_local->send(req, h);
+        rpc_local->send(req, group_id_, h);
     }
 }
 
