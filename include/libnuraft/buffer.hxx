@@ -45,7 +45,7 @@ public:
 
     /**
      * Wrap externally-owned memory in a buffer without copying. On destruction, free_fn(data) is invoked;
-     * the deleter typically captures the source byte holder by-value (e.g., an IoBlobSafe) so the underlying
+     * the deleter typically captures the source byte holder by-value so the underlying
      * bytes stay alive until the buffer is dropped. Both alloc'd and take_ownership'd buffers have identical
      * in-memory shape; cleanup is dispatched via the ptr<buffer>'s custom deleter.
      */

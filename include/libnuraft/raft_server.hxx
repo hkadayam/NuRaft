@@ -402,6 +402,30 @@ public:
         return append_entries_ext(logs, req_ext_params());
     }
 
+    /**
+     * Chain-aware proposer entry — each element of `chains` is a multi-part value chain for one entry (e.g.,
+     * [ReplLogHeader buf, value buf] for zero-copy writes that don't want to coalesce app bytes into a single
+     * contiguous buffer to ride the legacy buffer-only API). Internally constructs each log_entry via the chain
+     * ctor `log_entry(0, chain, app_log)`; current term is stamped by the leader's propose path.
+     *
+     * Coroutine proposer entry: appends `chains` and suspends until either the leader rejects up front
+     * (returns with `accepted == false`), OR the state_machine commit_ext returns for the last entry.
+     *
+     * @param chains Per-entry value chains.
+     * @param ext_params Extended parameters (default constructed if omitted).
+     */
+    folly::coro::Task<append_result>
+        append_entries_chained(const std::vector< log_entry_chain >& chains,
+                               const req_ext_params& ext_params = req_ext_params());
+
+    /**
+     * Accept-only chain variant — same shape as append_entries_async but for chained values. Returns as soon as
+     * the leader's accept gate decision is known; `committed` is always false on this path.
+     */
+    folly::coro::Task<append_result>
+        append_entries_chained_async(const std::vector< log_entry_chain >& chains,
+                                     const req_ext_params& ext_params = req_ext_params());
+
     enum class PrioritySetResult { SET, BROADCAST, IGNORED };
 
     /**

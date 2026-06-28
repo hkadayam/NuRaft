@@ -167,6 +167,90 @@ ptr< cmd_result< ptr<buffer> > > raft_server::append_entries_ext
     return send_msg_to_leader(req, ext_params);
 }
 
+// Chain-aware proposer entry: each element of `chains` becomes one log_entry constructed via the chain ctor
+// (term=0; leader stamps the real term during propose). Same downstream flow as append_entries_ext — build
+// client_request req_msg and ship via send_msg_to_leader. Suspends on a baton until commit fires.
+folly::coro::Task<append_result>
+raft_server::append_entries_chained(const std::vector< log_entry_chain >& chains,
+                                     const req_ext_params& ext_params)
+{
+    ptr<cmd_result<ptr<buffer>>> cr;
+    if (chains.empty()) {
+        co_return rejected_append_result();
+    } else {
+        ptr<req_msg> req = cs_new<req_msg>(
+            (ulong)0, msg_type::client_request, 0, 0,
+            (ulong)0, (ulong)0, (ulong)0);
+        for (auto const& chain : chains) {
+            ptr<log_entry> log( cs_new<log_entry>(0, chain, log_val_type::app_log) );
+            req->log_entries().push_back(log);
+        }
+        cr = send_msg_to_leader(req, ext_params);
+    }
+    if (!cr) {
+        co_return rejected_append_result();
+    }
+    if (!cr->get_accepted()) {
+        co_return rejected_append_result(cr->get_result_code());
+    }
+
+    folly::coro::Baton baton;
+    ptr<buffer> result_value;
+    ptr<std::exception> result_err;
+    cmd_result_code result_code = cmd_result_code::OK;
+    cr->when_ready(
+        cmd_result<ptr<buffer>>::handler_type2(
+            [&result_value, &result_err, &result_code, &baton]
+            (cmd_result<ptr<buffer>, ptr<std::exception>>& self_cr,
+             ptr<std::exception>& err) {
+                result_value = self_cr.get();
+                result_err = err;
+                result_code = self_cr.get_result_code();
+                baton.post();
+            }
+        )
+    );
+    co_await baton;
+
+    append_result r;
+    r.accepted = true;
+    r.committed = (result_err == nullptr);
+    r.value = result_value;
+    r.code = result_code;
+    r.err = result_err;
+    co_return r;
+}
+
+// Accept-only chain variant — same as append_entries_async but for chained values. Returns as soon as the
+// leader's accept gate decision is known; no commit wait.
+folly::coro::Task<append_result>
+raft_server::append_entries_chained_async(const std::vector< log_entry_chain >& chains,
+                                           const req_ext_params& ext_params)
+{
+    if (chains.empty()) {
+        co_return rejected_append_result();
+    }
+    ptr<req_msg> req = cs_new<req_msg>(
+        (ulong)0, msg_type::client_request, 0, 0,
+        (ulong)0, (ulong)0, (ulong)0);
+    for (auto const& chain : chains) {
+        ptr<log_entry> log( cs_new<log_entry>(0, chain, log_val_type::app_log) );
+        req->log_entries().push_back(log);
+    }
+    ptr<cmd_result<ptr<buffer>>> cr = send_msg_to_leader(req, ext_params);
+    if (!cr) {
+        co_return rejected_append_result();
+    }
+    if (!cr->get_accepted()) {
+        co_return rejected_append_result(cr->get_result_code());
+    }
+    append_result r;
+    r.accepted = true;
+    r.committed = false;
+    r.code = cr->get_result_code();
+    co_return r;
+}
+
 
 ptr< cmd_result< ptr<buffer> > > raft_server::flip_learner_flag(int32 srv_id, bool to)
 {

@@ -198,8 +198,7 @@ public:
 
     // Replace the chain with a single contiguous buf whose bytes ARE the concatenation of the original chain
     // (header + value parts in order). Equivalent to the from_serialized state. Used by storage paths that
-    // need to coalesce a chain exceeding a downstream scatter-gather limit (e.g., HomeRaftLogStore::append
-    // when the entry has more parts than LogBlob::kMaxParts) — the coalesced buf is kept alive by sticking
+    // need to coalesce a chain exceeding a downstream scatter-gather limit — the coalesced buf is kept alive by sticking
     // it on the entry itself, which the caller's cache then keeps alive across in-flight flushes.
     //
     // The bytes ARE identical to what bufs_ contained, so get_term/get_val_type/CRC stay correct without
@@ -208,6 +207,17 @@ public:
         bufs_.clear();
         bufs_.push_back(std::move(coalesced));
         value_view_.reset();
+    }
+
+    // Replace the entire chain with a caller-supplied new chain. Caller owns bufs_[0]'s correctness — its
+    // first kHdrSize bytes must encode [term | val_type] so get_term/get_val_type/serialize all still work.
+    // Used by storage paths that want to install a multi-piece chain in one shot (e.g., reconstruct after a
+    // blob_stream read — header buf + value buf installed atomically without the coalesce work change_buf
+    // would force).
+    void replace_chain(log_entry_chain new_chain) {
+        bufs_ = std::move(new_chain);
+        value_view_.reset();
+        if (has_crc32_) { crc32_ = compute_chain_crc(); }
     }
 
     // Replace the value chain while preserving the header in bufs_[0]. After: bufs_ = [hdr, new_value_buf].
@@ -233,6 +243,11 @@ public:
     bool has_crc32() const { return has_crc32_; }
     uint32_t get_crc32() const { return crc32_; }
     void set_crc32(uint32_t crc) { crc32_ = crc; }
+
+    // Optional side buffer the storage subsystem can attach to an entry. log_entry itself does NOT
+    // interpret these bytes — they ride alongside as an opaque per-entry slot.
+    ptr<buffer> private_buf() const { return private_buf_; }
+    void set_private_buf(ptr<buffer> b) { private_buf_ = std::move(b); }
 
 private:
     static void write_header(buffer& hdr, ulong term, log_val_type vtype) {
@@ -278,6 +293,7 @@ private:
 
     log_entry_chain bufs_;
     mutable ptr<buffer> value_view_;
+    ptr<buffer> private_buf_;   // opaque side buffer; storage subsystem owns its contents
     uint64_t timestamp_us_{0};
     bool has_crc32_{false};
     uint32_t crc32_{0};
