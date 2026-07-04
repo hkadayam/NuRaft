@@ -74,7 +74,7 @@ public:
     struct init_options {
         init_options()
             : skip_initial_election_timeout_(false)
-            , start_server_in_constructor_(true)
+            , start_server_in_constructor_(false)
             , test_mode_flag_(false)
             {}
 
@@ -122,12 +122,12 @@ public:
         folly::Executor::KeepAlive<> main_executor_;
 
         /**
-         * Sidecar executor for the rare sync state_machine methods that cannot be made coroutine (commit_config,
-         * apply_snapshot, rollback_ext). Reached via `co_run_sync(sync_executor_, ...)`. Sizing: 1-2 threads typical,
-         * never on the hot path. May be left empty if the application only uses coroutine-capable state_machine
-         * paths.
+         * Opt-in isolation pool for CPU-heavy or bulk-IO coroutines that would otherwise pin a `main_executor_`
+         * thread and starve other groups sharing it — snapshot streaming (snapshot_io_mgr) is the canonical
+         * consumer.  Sizing: 1-2 threads typical.  May be left empty; consumers that need it check for null and
+         * fall back to `main_executor_`.
          */
-        folly::Executor::KeepAlive<> sync_executor_;
+        folly::Executor::KeepAlive<> slow_executor_;
     };
 
     struct limits {
@@ -296,7 +296,7 @@ public:
      * @param logs Set of logs to replicate.
      * @return Task<append_result>.
      */
-    folly::coro::Task<append_result>
+    AsyncTask<append_result>
         append_entries(const std::vector< ptr<buffer> >& logs);
 
     /**
@@ -307,7 +307,7 @@ public:
      * @param logs Set of logs to replicate.
      * @return Task<append_result>. `committed` is always false on this path.
      */
-    folly::coro::Task<append_result>
+    AsyncTask<append_result>
         append_entries_async(const std::vector< ptr<buffer> >& logs);
 
     /**
@@ -414,7 +414,7 @@ public:
      * @param chains Per-entry value chains.
      * @param ext_params Extended parameters (default constructed if omitted).
      */
-    folly::coro::Task<append_result>
+    AsyncTask<append_result>
         append_entries_chained(const std::vector< log_entry_chain >& chains,
                                const req_ext_params& ext_params = req_ext_params());
 
@@ -422,7 +422,7 @@ public:
      * Accept-only chain variant — same shape as append_entries_async but for chained values. Returns as soon as
      * the leader's accept gate decision is known; `committed` is always false on this path.
      */
-    folly::coro::Task<append_result>
+    AsyncTask<append_result>
         append_entries_chained_async(const std::vector< log_entry_chain >& chains,
                                      const req_ext_params& ext_params = req_ext_params());
 
@@ -448,7 +448,7 @@ public:
      * @return IGNORED If we're not a leader and broadcast_when_leader_exists = false. We
      *     ignored the request.
      */
-    PrioritySetResult set_priority(const int srv_id,
+    AsyncTask<PrioritySetResult> set_priority(const int srv_id,
                                    const int new_priority,
                                    bool broadcast_when_leader_exists = false);
 
@@ -504,7 +504,7 @@ public:
      * It will allow the election timer permanently, if it was disabled
      * by state manager.
      */
-    void restart_election_timer();
+    AsyncTask<void> restart_election_timer();
 
     /**
      * Set custom context to Raft cluster config.
@@ -761,9 +761,11 @@ public:
     void shutdown();
 
     /**
-     *  Start internal background threads, initialize election
+     * Start commit_loop, initialize election timer, and boot the RPC listener.  Must be co_awaited (or invoked
+     * from a sync-build application) — resolves once the raft_server is serving traffic.  Called by the ctor when
+     * `init_options.start_server_in_constructor_ == true`.
      */
-    void start_server(bool skip_initial_election_timeout);
+    AsyncTask<void> start_server(bool skip_initial_election_timeout);
 
     /**
      * Stop background commit thread.
@@ -847,7 +849,7 @@ public:
      * @param err_msg Will contain a message if error happens.
      * @return `true` on success.
      */
-    static bool apply_config_log_entry(ptr<log_entry>& le,
+    static AsyncTask<bool> apply_config_log_entry(ptr<log_entry>& le,
                                        ptr<state_mgr>& s_mgr,
                                        std::string& err_msg);
 
@@ -975,8 +977,8 @@ public:
      * @params options Options for snapshot creation.
      * @return Log index number of the created snapshot or`0` if failed.
      */
-    ulong create_snapshot(const create_snapshot_options& options =
-                              create_snapshot_options());
+    AsyncTask<ulong> create_snapshot(const create_snapshot_options& options =
+                                         create_snapshot_options());
 
     /**
      * Manually and asynchronously create a snapshot on the next earliest
@@ -1087,7 +1089,7 @@ protected:
      * @param req Request.
      * @return Response.
      */
-    virtual folly::coro::Task<ptr<resp_msg>>
+    virtual AsyncTask<ptr<resp_msg>>
         process_req(req_msg& req, const req_ext_params& ext_params);
 
     void apply_and_log_current_params();
@@ -1096,7 +1098,7 @@ protected:
     void cancel_task(ptr<delayed_task>& task);
     bool check_leadership_validity();
     void check_leadership_transfer();
-    void update_rand_timeout();
+    AsyncTask<void> update_rand_timeout();
     void cancel_global_requests();
 
     bool is_regular_member(const ptr<peer>& p);
@@ -1116,11 +1118,11 @@ protected:
     void for_each_voting_members(
         const std::function<void(const ptr<peer>&, int32_t)>& callback);
 
-    folly::coro::Task<ptr<resp_msg>> handle_append_entries(req_msg& req);
+    AsyncTask<ptr<resp_msg>> handle_append_entries(req_msg& req);
     ptr<resp_msg> handle_prevote_req(req_msg& req);
-    ptr<resp_msg> handle_vote_req(req_msg& req);
-    ptr<resp_msg> handle_cli_req_prelock(req_msg& req, const req_ext_params& ext_params);
-    ptr<resp_msg> handle_cli_req(req_msg& req,
+    AsyncTask<ptr<resp_msg>> handle_vote_req(req_msg& req);
+    AsyncTask<ptr<resp_msg>> handle_cli_req_prelock(req_msg& req, const req_ext_params& ext_params);
+    AsyncTask<ptr<resp_msg>> handle_cli_req(req_msg& req,
                                  const req_ext_params& ext_params,
                                  uint64_t timestamp_us);
     ptr<resp_msg> handle_cli_req_callback(ptr<commit_ret_elem> elem,
@@ -1131,56 +1133,56 @@ protected:
     void drop_all_pending_commit_elems();
     void drop_all_sm_watcher_elems();
 
-    ptr<resp_msg> handle_ext_msg(req_msg& req,
-                                 std::unique_lock<std::recursive_mutex>& guard);
-    ptr<resp_msg> handle_install_snapshot_req(
+    AsyncTask<ptr<resp_msg>> handle_ext_msg(req_msg& req,
+                                            std::unique_lock<std::recursive_mutex>& guard);
+    AsyncTask<ptr<resp_msg>> handle_install_snapshot_req(
         req_msg& req,
         std::unique_lock<std::recursive_mutex>& guard);
-    ptr<resp_msg> handle_rm_srv_req(req_msg& req);
-    ptr<resp_msg> handle_add_srv_req(req_msg& req);
-    ptr<resp_msg> handle_log_sync_req(req_msg& req);
-    ptr<resp_msg> handle_join_cluster_req(req_msg& req);
-    ptr<resp_msg> handle_leave_cluster_req(req_msg& req);
-    ptr<resp_msg> handle_priority_change_req(req_msg& req);
+    AsyncTask<ptr<resp_msg>> handle_rm_srv_req(req_msg& req);
+    AsyncTask<ptr<resp_msg>> handle_add_srv_req(req_msg& req);
+    AsyncTask<ptr<resp_msg>> handle_log_sync_req(req_msg& req);
+    AsyncTask<ptr<resp_msg>> handle_join_cluster_req(req_msg& req);
+    AsyncTask<ptr<resp_msg>> handle_leave_cluster_req(req_msg& req);
+    AsyncTask<ptr<resp_msg>> handle_priority_change_req(req_msg& req);
     ptr<resp_msg> handle_reconnect_req(req_msg& req);
-    ptr<resp_msg> handle_custom_notification_req(req_msg& req);
+    AsyncTask<ptr<resp_msg>> handle_custom_notification_req(req_msg& req);
 
-    void handle_join_cluster_resp(resp_msg& resp);
-    void handle_log_sync_resp(resp_msg& resp);
-    void handle_leave_cluster_resp(resp_msg& resp);
+    AsyncTask<void> handle_join_cluster_resp(resp_msg& resp);
+    AsyncTask<void> handle_log_sync_resp(resp_msg& resp);
+    AsyncTask<void> handle_leave_cluster_resp(resp_msg& resp);
 
-    bool handle_snapshot_sync_req(snapshot_sync_req& req,
-                                  std::unique_lock<std::recursive_mutex>& guard);
+    AsyncTask<bool> handle_snapshot_sync_req(snapshot_sync_req& req,
+                                             std::unique_lock<std::recursive_mutex>& guard);
 
     bool check_cond_for_zp_election();
-    void request_prevote();
-    void initiate_vote(bool force_vote = false);
-    void request_vote(bool force_vote);
-    void request_append_entries();
-    bool request_append_entries(ptr<peer> p);
+    AsyncTask<void> request_prevote();
+    AsyncTask<void> initiate_vote(bool force_vote = false);
+    AsyncTask<void> request_vote(bool force_vote);
+    AsyncTask<void> request_append_entries();
+    AsyncTask<bool> request_append_entries(ptr<peer> p);
     bool send_request(ptr<peer>& p,
                       ptr<req_msg>& msg,
                       rpc_handler& m_handler,
                       bool streaming = false);
-    void handle_peer_resp(ptr<resp_msg>& resp, ptr<rpc_exception>& err);
-    void handle_append_entries_resp(resp_msg& resp);
-    void handle_install_snapshot_resp(resp_msg& resp);
-    void handle_install_snapshot_resp_new_member(resp_msg& resp);
-    void handle_prevote_resp(resp_msg& resp);
-    void handle_vote_resp(resp_msg& resp);
+    AsyncTask<void> handle_peer_resp(ptr<resp_msg>& resp, ptr<rpc_exception>& err);
+    AsyncTask<void> handle_append_entries_resp(resp_msg& resp);
+    AsyncTask<void> handle_install_snapshot_resp(resp_msg& resp);
+    AsyncTask<void> handle_install_snapshot_resp_new_member(resp_msg& resp);
+    AsyncTask<void> handle_prevote_resp(resp_msg& resp);
+    AsyncTask<void> handle_vote_resp(resp_msg& resp);
     void handle_priority_change_resp(resp_msg& resp);
     void handle_reconnect_resp(resp_msg& resp);
     void handle_custom_notification_resp(resp_msg& resp);
 
-    bool try_update_precommit_index(ulong desired, const size_t MAX_ATTEMPTS = 10);
+    AsyncTask<bool> try_update_precommit_index(ulong desired, const size_t MAX_ATTEMPTS = 10);
 
-    void handle_ext_resp(ptr<resp_msg>& resp, ptr<rpc_exception>& err);
+    AsyncTask<void> handle_ext_resp(ptr<resp_msg>& resp, ptr<rpc_exception>& err);
     void handle_ext_resp_err(rpc_exception& err);
-    void handle_join_leave_rpc_err(msg_type t_msg, ptr<peer> p);
+    AsyncTask<void> handle_join_leave_rpc_err(msg_type t_msg, ptr<peer> p);
     void reset_srv_to_join();
     void reset_srv_to_leave();
     ptr<req_msg> create_append_entries_req(ptr<peer>& pp, ulong custom_last_log_idx = 0);
-    ptr<req_msg> create_sync_snapshot_req(ptr<peer>& pp,
+    AsyncTask<ptr<req_msg>> create_sync_snapshot_req(ptr<peer>& pp,
                                           ulong last_log_idx,
                                           ulong term,
                                           ulong commit_idx,
@@ -1188,24 +1190,24 @@ protected:
     bool check_snapshot_timeout(ptr<peer> pp);
     void destroy_user_snp_ctx(ptr<snapshot_sync_ctx> sync_ctx);
     void clear_snapshot_sync_ctx(peer& pp);
-    void commit(ulong target_idx);
-    bool snapshot_and_compact(ulong committed_idx, bool forced_creation = false);
-    bool update_term(ulong term);
-    void reconfigure(const ptr<cluster_config>& new_config);
+    AsyncTask<void> commit(ulong target_idx);
+    AsyncTask<bool> snapshot_and_compact(ulong committed_idx, bool forced_creation = false);
+    AsyncTask<bool> update_term(ulong term);
+    AsyncTask<void> reconfigure(const ptr<cluster_config>& new_config);
     void update_target_priority();
     void decay_target_priority();
     bool reconnect_client(peer& p);
-    void become_leader();
-    void become_follower();
+    AsyncTask<void> become_leader();
+    AsyncTask<void> become_follower();
     void check_srv_to_leave_timeout();
     void enable_hb_for_peer(peer& p);
     void stop_election_timer();
     void handle_hb_timeout(int32 srv_id);
-    void reset_peer_info();
-    void handle_election_timeout();
-    void sync_log_to_new_srv(ulong start_idx);
+    AsyncTask<void> reset_peer_info();
+    AsyncTask<void> handle_election_timeout();
+    AsyncTask<void> sync_log_to_new_srv(ulong start_idx);
     void invite_srv_to_join_cluster();
-    void rm_srv_from_cluster(int32 srv_id);
+    AsyncTask<void> rm_srv_from_cluster(int32 srv_id);
     int get_snapshot_sync_block_size() const;
     void on_snapshot_completed(ptr<snapshot> s,
                                ptr<cmd_result<uint64_t>> manual_creation_cb,
@@ -1219,18 +1221,18 @@ protected:
 
     // Coroutine that replaces the legacy bg_commit_thread_ loop. Suspends on commit_baton_ until commit() posts
     // it, then drains the commit pipeline via commit_in_bg_exec. Scheduled on main_executor_ at server start.
-    folly::coro::Task<void> commit_loop();
-    folly::coro::Task<bool> commit_in_bg_exec(size_t timeout_ms = 0);
+    AsyncTask<void> commit_loop();
+    AsyncTask<bool> commit_in_bg_exec(size_t timeout_ms = 0);
 
-    void append_entries_in_bg();
-    void append_entries_in_bg_exec();
+    AsyncTask<void> append_entries_in_bg();
+    AsyncTask<void> append_entries_in_bg_exec();
 
-    folly::coro::Task<void> commit_app_log(ulong idx_to_commit,
+    AsyncTask<void> commit_app_log(ulong idx_to_commit,
                                            ptr<log_entry>& le,
                                            bool need_to_handle_commit_elem);
-    void commit_conf(ulong idx_to_commit, ptr<log_entry>& le);
+    AsyncTask<void> commit_conf(ulong idx_to_commit, ptr<log_entry>& le);
 
-    void scan_sm_commit_and_notify(uint64_t idx_upto);
+    AsyncTask<void> scan_sm_commit_and_notify(uint64_t idx_upto);
 
     uint64_t find_sm_commit_idx_to_notify();
 
@@ -1257,17 +1259,17 @@ protected:
     ptr<snapshot> get_last_snapshot() const;
     void set_last_snapshot(const ptr<snapshot>& new_snapshot);
 
-    ulong store_log_entry(ptr<log_entry>& entry, ulong index = 0);
+    AsyncTask<ulong> store_log_entry(ptr<log_entry>& entry, ulong index = 0);
 
-    ptr<resp_msg> handle_out_of_log_msg(req_msg& req,
+    AsyncTask<ptr<resp_msg>> handle_out_of_log_msg(req_msg& req,
                                         ptr<custom_notification_msg> msg,
                                         ptr<resp_msg> resp);
 
-    ptr<resp_msg> handle_leadership_takeover(req_msg& req,
+    AsyncTask<ptr<resp_msg>> handle_leadership_takeover(req_msg& req,
                                              ptr<custom_notification_msg> msg,
                                              ptr<resp_msg> resp);
 
-    ptr<resp_msg> handle_resignation_request(req_msg& req,
+    AsyncTask<ptr<resp_msg>> handle_resignation_request(req_msg& req,
                                              ptr<custom_notification_msg> msg,
                                              ptr<resp_msg> resp);
 
@@ -1275,7 +1277,7 @@ protected:
 
     void check_overall_status();
 
-    void request_append_entries_for_all();
+    AsyncTask<void> request_append_entries_for_all();
 
     uint64_t get_current_leader_index();
 
@@ -1293,7 +1295,7 @@ protected:
      * Wake-up signal for `commit_loop`. Posted by `commit()` (and during shutdown). Reset by `commit_loop` after
      * each drain pass. Replaces the legacy commit_cv_ / commit_cv_lock_ / bg_commit_thread_ trio.
      */
-    folly::coro::Baton commit_baton_;
+    Baton commit_baton_;
 
     /**
      * SemiFuture from `commit_loop`'s `Task<>::start()` — captured at server start so the destructor can block until
@@ -1312,15 +1314,16 @@ protected:
     durability_signal durability_signal_;
 
     /**
-     * (Read-only)
-     * Background thread for sending quick append entry request.
+     * Wake-up signal for the append_entries_in_bg coroutine.  Posted by request_append_entries_for_all's
+     * background-invoke branch and by resume_state_machine_execution.
      */
-    std::thread bg_append_thread_;
+    Baton bg_append_baton_;
 
     /**
-     * Condition variable to invoke append thread.
+     * SemiFuture holding the append_entries_in_bg coroutine's completion, captured at server start so the
+     * destructor can block until the coroutine frame is fully unwound before members are torn down.
      */
-    EventAwaiter* bg_append_ea_;
+    folly::SemiFuture< folly::Unit > append_bg_future_{folly::SemiFuture< folly::Unit >::makeEmpty()};
 
     /**
      * Executor that hosts raft_server coroutine work (commit_loop, proposer wrappers). Captured from
@@ -1330,9 +1333,9 @@ protected:
 
     /**
      * Sidecar executor for sync state_machine hops (commit_config, apply_snapshot, rollback_ext). Captured from
-     * init_options.sync_executor_ at construction time.
+     * init_options.slow_executor_ at construction time.
      */
-    folly::Executor::KeepAlive<> sync_executor_;
+    folly::Executor::KeepAlive<> slow_executor_;
 
     /**
      * `true` if this server is ready to serve operation.

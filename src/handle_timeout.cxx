@@ -159,18 +159,18 @@ void raft_server::handle_hb_timeout(int32 srv_id) {
     }
 }
 
-void raft_server::restart_election_timer() {
+AsyncTask<void> raft_server::restart_election_timer() {
     // don't start the election timer while this server is still catching up the logs
     // or this server is the leader
     recur_lock(lock_);
     if (state_->is_catching_up() || role_ == srv_role::leader) {
-        return;
+        ASYNC_RETURN_VOID;
     }
 
     // If election timer was not allowed, clear the flag.
     if (!state_->is_election_timer_allowed()) {
         state_->allow_election_timer(true);
-        ctx_->state_mgr_->save_state(*state_);
+        ASYNC_AWAIT(ctx_->state_mgr_->save_state(*state_));
     }
 
     if (election_task_) {
@@ -186,6 +186,7 @@ void raft_server::restart_election_timer() {
     last_election_timer_reset_.reset();
 
     schedule_task(election_task_, rand_timeout_());
+    ASYNC_RETURN_VOID;
 }
 
 void raft_server::stop_election_timer() {
@@ -199,12 +200,12 @@ void raft_server::stop_election_timer() {
     cancel_task(election_task_);
 }
 
-void raft_server::handle_election_timeout() {
+AsyncTask<void> raft_server::handle_election_timeout() {
     p_tr("election timeout");
     recur_lock(lock_);
     if (stopping_) {
         p_wn("Triggered election timer but server is shutting down");
-        return;
+        ASYNC_RETURN_VOID;
     }
 
     if (steps_to_down_ > 0) {
@@ -227,33 +228,33 @@ void raft_server::handle_election_timeout() {
             }
             */
             state_->allow_election_timer(false);
-            ctx_->state_mgr_->save_state(*state_);
+            ASYNC_AWAIT(ctx_->state_mgr_->save_state(*state_));
 
             // Modified by Jung-Sang Ahn (Dec 24, 2019):
             // Same as in reconfigure().
             //reset_peer_info();
             cancel_schedulers();
-            return;
+            ASYNC_RETURN_VOID;
         }
 
         p_in( "stepping down (cycles left: %d), "
               "skip this election timeout event",
               steps_to_down_ );
-        restart_election_timer();
-        return;
+        ASYNC_AWAIT(restart_election_timer());
+        ASYNC_RETURN_VOID;
     }
 
     if (state_->is_catching_up()) {
         // this is a new server for the cluster, will not send out vote req
         // until conf that includes this srv is committed
         p_in("election timeout while joining the cluster, ignore it.");
-        restart_election_timer();
-        return;
+        ASYNC_AWAIT(restart_election_timer());
+        ASYNC_RETURN_VOID;
     }
 
     if (out_of_log_range_) {
         p_wn("Triggered election timer but server is out of log range");
-        return;
+        ASYNC_RETURN_VOID;
     }
 
     if (state_->is_receiving_snapshot()) {
@@ -261,8 +262,8 @@ void raft_server::handle_election_timeout() {
         et_cnt_receiving_snapshot_.fetch_add(1);
         p_wn("election timeout while receiving snapshot, count %" PRIu64 ", "
              "ignore it.", et_cnt_receiving_snapshot_.load());
-        restart_election_timer();
-        return;
+        ASYNC_AWAIT(restart_election_timer());
+        ASYNC_RETURN_VOID;
     }
 
     int time_ms = last_election_timer_reset_.get_us() / 1000;
@@ -272,14 +273,14 @@ void raft_server::handle_election_timeout() {
         // so that server keeps skipping sending heartbeat.
         // It doesn't mean server is gone. Just ignore.
         p_in("election timeout while serving append entries, ignore it.");
-        restart_election_timer();
-        return;
+        ASYNC_AWAIT(restart_election_timer());
+        ASYNC_RETURN_VOID;
     }
 
     if (role_ == srv_role::leader) {
         p_er( "A leader should never encounter election timeout, "
               "illegal application state, ignore it.");
-        return;
+        ASYNC_RETURN_VOID;
     }
 
     // Only voting member can suggest vote.
@@ -314,17 +315,18 @@ void raft_server::handle_election_timeout() {
         if ( !peers_.size() ||
              pre_vote_.done_ ||
              get_quorum_for_election() == 0 ) {
-            initiate_vote();
+            ASYNC_AWAIT(initiate_vote());
         } else {
-            request_prevote();
+            ASYNC_AWAIT(request_prevote());
         }
 
     }
 
     // restart the election timer if this is not yet a leader
     if (role_ != srv_role::leader) {
-        restart_election_timer();
+        ASYNC_AWAIT(restart_election_timer());
     }
+    ASYNC_RETURN_VOID;
 }
 
 void raft_server::cancel_schedulers() {

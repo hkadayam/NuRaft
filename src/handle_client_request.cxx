@@ -35,8 +35,8 @@ limitations under the License.
 
 namespace nuraft {
 
-ptr<resp_msg> raft_server::handle_cli_req_prelock(req_msg& req,
-                                                  const req_ext_params& ext_params)
+AsyncTask<ptr<resp_msg>> raft_server::handle_cli_req_prelock(req_msg& req,
+                                                             const req_ext_params& ext_params)
 {
     ptr<resp_msg> resp = nullptr;
     ptr<raft_params> params = ctx_->get_params();
@@ -45,25 +45,25 @@ ptr<resp_msg> raft_server::handle_cli_req_prelock(req_msg& req,
     switch (params->locking_method_type_) {
         case raft_params::single_mutex: {
             recur_lock(lock_);
-            resp = handle_cli_req(req, ext_params, timestamp_us);
+            resp = ASYNC_AWAIT(handle_cli_req(req, ext_params, timestamp_us));
             break;
         }
         case raft_params::dual_mutex:
         default: {
             // TODO: Use RW lock here.
             recur_lock(cli_lock_);
-            resp = handle_cli_req(req, ext_params, timestamp_us);
+            resp = ASYNC_AWAIT(handle_cli_req(req, ext_params, timestamp_us));
             break;
         }
     }
 
     // Urgent commit, so that the commit will not depend on hb.
-    request_append_entries_for_all();
+    ASYNC_AWAIT(request_append_entries_for_all());
 
-    return resp;
+    ASYNC_RETURN(resp);
 }
 
-void raft_server::request_append_entries_for_all() {
+AsyncTask<void> raft_server::request_append_entries_for_all() {
     ptr<raft_params> params = ctx_->get_params();
     if (params->use_bg_thread_for_urgent_commit_) {
         // Let background generate request (some delay may happen).
@@ -73,16 +73,17 @@ void raft_server::request_append_entries_for_all() {
             p_tr("found global thread pool");
             mgr->request_append( this->shared_from_this() );
         } else {
-            bg_append_ea_->invoke();
+            bg_append_baton_.post();
         }
     } else {
         // Directly generate request in user thread.
         recur_lock(lock_);
-        request_append_entries();
+        ASYNC_AWAIT(request_append_entries());
     }
+    ASYNC_RETURN_VOID;
 }
 
-ptr<resp_msg> raft_server::handle_cli_req(req_msg& req,
+AsyncTask<ptr<resp_msg>> raft_server::handle_cli_req(req_msg& req,
                                           const req_ext_params& ext_params,
                                           uint64_t timestamp_us)
 {
@@ -99,14 +100,14 @@ ptr<resp_msg> raft_server::handle_cli_req(req_msg& req,
                              leader_ );
     if (role_ != srv_role::leader || write_paused_) {
         resp->set_result_code( cmd_result_code::NOT_LEADER );
-        return resp;
+        ASYNC_RETURN(resp);
     }
 
     if (ext_params.expected_term_) {
         // If expected term is given, check the current term.
         if (ext_params.expected_term_ != cur_term) {
             resp->set_result_code( cmd_result_code::TERM_MISMATCH );
-            return resp;
+            ASYNC_RETURN(resp);
         }
     }
 
@@ -118,15 +119,15 @@ ptr<resp_msg> raft_server::handle_cli_req(req_msg& req,
         entries.at(i)->set_term(cur_term);
         entries.at(i)->set_timestamp(timestamp_us);
 
-        ulong next_slot = store_log_entry(entries.at(i));
+        ulong next_slot = ASYNC_AWAIT(store_log_entry(entries.at(i)));
         p_tr("append at log_idx %" PRIu64 ", timestamp %" PRIu64,
              next_slot, timestamp_us);
         last_idx = next_slot;
 
         ptr<buffer> buf = entries.at(i)->get_buf_ptr();
         buf->pos(0);
-        ret_value = state_machine_->pre_commit_ext
-                    ( state_machine::ext_op_params( last_idx, buf ) );
+        ret_value = ASYNC_AWAIT(state_machine_->pre_commit_ext
+                    ( state_machine::ext_op_params( last_idx, buf ) ));
 
         if (ext_params.after_precommit_) {
             req_ext_cb_params cb_params;
@@ -139,14 +140,14 @@ ptr<resp_msg> raft_server::handle_cli_req(req_msg& req,
     if (num_entries) {
         log_store_->end_of_append_batch(last_idx - num_entries + 1, num_entries);
     }
-    try_update_precommit_index(last_idx);
+    ASYNC_AWAIT(try_update_precommit_index(last_idx));
     resp_idx = log_store_->next_slot();
 
     // Finished appending logs and pre_commit of itself.
     cb_func::Param param(id_, leader_);
     param.ctx = &last_idx;
     CbReturnCode rc = ctx_->cb_func_.call(cb_func::AppendLogs, &param);
-    if (rc == CbReturnCode::ReturnNull) return nullptr;
+    if (rc == CbReturnCode::ReturnNull) ASYNC_RETURN(nullptr);
 
     size_t sleep_us = debugging_options::get_instance()
                       .handle_cli_req_sleep_us_.load(std::memory_order_relaxed);
@@ -204,7 +205,7 @@ ptr<resp_msg> raft_server::handle_cli_req(req_msg& req,
     }
 
     resp->accept(resp_idx);
-    return resp;
+    ASYNC_RETURN(resp);
 }
 
 ptr<resp_msg> raft_server::handle_cli_req_callback(ptr<commit_ret_elem> elem,

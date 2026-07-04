@@ -22,6 +22,7 @@ limitations under the License.
 #define _LOG_STORE_HXX_
 
 #include "async.hxx"
+#include "async_compat.hxx"
 #include "basic_types.hxx"
 #include "buffer.hxx"
 #include "log_entry.hxx"
@@ -64,7 +65,7 @@ public:
      * @param entry Log entry
      * @return Log index number.
      */
-    virtual ulong append(ptr<log_entry>& entry) = 0;
+    virtual AsyncTask<ulong> append(ptr<log_entry>& entry) = 0;
 
     /**
      * Overwrite a log entry at the given `index`.
@@ -75,7 +76,7 @@ public:
      * @param index Log index number to overwrite.
      * @param entry New log entry to overwrite.
      */
-    virtual void write_at(ulong index, ptr<log_entry>& entry) = 0;
+    virtual AsyncTask<void> write_at(ulong index, ptr<log_entry>& entry) = 0;
 
     /**
      * Invoked after a batch of logs is written as a part of
@@ -126,7 +127,7 @@ public:
      * @param index Should be equal to or greater than 1.
      * @return The log entry or null if index >= this->next_slot().
      */
-    virtual ptr<log_entry> entry_at(ulong index) = 0;
+    virtual AsyncTask<ptr<log_entry>> entry_at(ulong index) = 0;
 
     /**
      * Get the term for the log entry at the specified index.
@@ -136,7 +137,7 @@ public:
      * @return The term for the specified log entry, or
      *         0 if index < this->start_index().
      */
-    virtual ulong term_at(ulong index) = 0;
+    virtual AsyncTask<ulong> term_at(ulong index) = 0;
 
     /**
      * Pack the given number of log items starting from the given index.
@@ -153,7 +154,7 @@ public:
      * @param index The start log index number (inclusive).
      * @param Packed logs.
      */
-    virtual void apply_pack(ulong index, buffer& pack) = 0;
+    virtual AsyncTask<void> apply_pack(ulong index, buffer& pack) = 0;
 
     /**
      * Compact the log store by purging all log entries,

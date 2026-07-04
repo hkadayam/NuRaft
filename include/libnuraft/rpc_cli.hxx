@@ -22,12 +22,14 @@ limitations under the License.
 #define _RPC_CLI_HXX_
 
 #include "async.hxx"
+#include "async_compat.hxx"
 #include "basic_types.hxx"
 #include "req_msg.hxx"
 #include "resp_msg.hxx"
 #include "rpc_exception.hxx"
 
 #include <cstdint>
+#include <functional>
 
 namespace nuraft {
 
@@ -35,7 +37,7 @@ class resp_msg;
 
 using rpc_result = async_result<ptr<resp_msg>, ptr<rpc_exception>>;
 
-using rpc_handler = rpc_result::handler_type;
+using rpc_handler = std::function< AsyncTask< void >(ptr< resp_msg >&, ptr< rpc_exception >&) >;
 
 class rpc_client {
     __interface_body__(rpc_client);

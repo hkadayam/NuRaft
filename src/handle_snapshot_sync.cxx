@@ -72,11 +72,11 @@ void raft_server::clear_snapshot_sync_ctx(peer& pp) {
     pp.set_snapshot_in_sync(nullptr);
 }
 
-ptr<req_msg> raft_server::create_sync_snapshot_req(ptr<peer>& pp,
-                                                   ulong last_log_idx,
-                                                   ulong term,
-                                                   ulong commit_idx,
-                                                   bool& succeeded_out) {
+AsyncTask<ptr<req_msg>> raft_server::create_sync_snapshot_req(ptr<peer>& pp,
+                                                               ulong last_log_idx,
+                                                               ulong term,
+                                                               ulong commit_idx,
+                                                               bool& succeeded_out) {
     succeeded_out = false;
     peer& p = *pp;
     ptr<raft_params> params = ctx_->get_params();
@@ -126,7 +126,7 @@ ptr<req_msg> raft_server::create_sync_snapshot_req(ptr<peer>& pp,
             }
             ctx_->state_mgr_->system_exit(raft_err::N16_snapshot_for_peer_not_found);
             _sys_exit(-1);
-            return ptr<req_msg>();
+            ASYNC_RETURN(ptr<req_msg>());
             // LCOV_EXCL_STOP
         }
 
@@ -138,7 +138,7 @@ ptr<req_msg> raft_server::create_sync_snapshot_req(ptr<peer>& pp,
                  "further errors");
             ctx_->state_mgr_->system_exit(raft_err::N17_empty_snapshot);
             _sys_exit(-1);
-            return ptr<req_msg>();
+            ASYNC_RETURN(ptr<req_msg>());
             // LCOV_EXCL_STOP
         }
 
@@ -167,7 +167,7 @@ ptr<req_msg> raft_server::create_sync_snapshot_req(ptr<peer>& pp,
                                             ? ex_resp_handler_
                                             : resp_handler_ ) );
         succeeded_out = true;
-        return nullptr;
+        ASYNC_RETURN(nullptr);
     }
     // Otherwise (sync snapshot IO), read the requested object here and then return.
 
@@ -181,14 +181,14 @@ ptr<req_msg> raft_server::create_sync_snapshot_req(ptr<peer>& pp,
         ulong sz_left = ( snp->size() > offset ) ? ( snp->size() - offset ) : 0;
         int32 blk_sz = get_snapshot_sync_block_size();
         data = buffer::alloc((size_t)(std::min((ulong)blk_sz, sz_left)));
-        int32 sz_rd = state_machine_->read_snapshot_data(*snp, offset, *data);
+        int32 sz_rd = ASYNC_AWAIT(state_machine_->read_snapshot_data(*snp, offset, *data));
         if ((size_t)sz_rd < data->size()) {
             p_er( "only %d bytes could be read from snapshot while %zu "
                   "bytes are expected, must be something wrong, exit.",
                   sz_rd, data->size() );
             ctx_->state_mgr_->system_exit(raft_err::N18_partial_snapshot_block);
             _sys_exit(-1);
-            return ptr<req_msg>();
+            ASYNC_RETURN(ptr<req_msg>());
         }
         last_request = (offset + (ulong)data->size()) >= snp->size();
         data_idx = offset;
@@ -202,8 +202,8 @@ ptr<req_msg> raft_server::create_sync_snapshot_req(ptr<peer>& pp,
         p_dv("peer: %d, obj_idx: %" PRIu64 ", user_snp_ctx %p",
              (int)p.get_id(), obj_idx, user_snp_ctx);
 
-        int rc = state_machine_->read_logical_snp_obj( *snp, user_snp_ctx, obj_idx,
-                                                       data, last_request );
+        int rc = ASYNC_AWAIT(state_machine_->read_logical_snp_obj( *snp, user_snp_ctx, obj_idx,
+                                                                   data, last_request ));
         if (rc < 0) {
             p_wn( "reading snapshot (idx %" PRIu64 ", term %" PRIu64
                   ", object %" PRIu64 ") failed: %d",
@@ -213,7 +213,7 @@ ptr<req_msg> raft_server::create_sync_snapshot_req(ptr<peer>& pp,
                   rc );
             // Reset the `sync_ctx` so as to retry with the newer version.
             clear_snapshot_sync_ctx(p);
-            return nullptr;
+            ASYNC_RETURN(nullptr);
         }
         if (data) data->pos(0);
         data_idx = obj_idx;
@@ -235,13 +235,13 @@ ptr<req_msg> raft_server::create_sync_snapshot_req(ptr<peer>& pp,
                                     log_val_type::snp_sync_req ) );
 
     succeeded_out = true;
-    return req;
+    ASYNC_RETURN(req);
 }
 
-ptr<resp_msg> raft_server::handle_install_snapshot_req(req_msg& req, std::unique_lock<std::recursive_mutex>& guard) {
+AsyncTask<ptr<resp_msg>> raft_server::handle_install_snapshot_req(req_msg& req, std::unique_lock<std::recursive_mutex>& guard) {
     if (req.get_term() == state_->get_term() && !state_->is_catching_up()) {
         if (role_ == srv_role::candidate) {
-            become_follower();
+            ASYNC_AWAIT(become_follower());
 
         } else if (role_ == srv_role::leader) {
             // LCOV_EXCL_START
@@ -251,11 +251,11 @@ ptr<resp_msg> raft_server::handle_install_snapshot_req(req_msg& req, std::unique
             ctx_->state_mgr_->system_exit
                 ( raft_err::N10_leader_receive_InstallSnapshotRequest );
             _sys_exit(-1);
-            return ptr<resp_msg>();
+            ASYNC_RETURN(ptr<resp_msg>());
             // LCOV_EXCL_STOP
 
         } else {
-            restart_election_timer();
+            ASYNC_AWAIT(restart_election_timer());
         }
     }
 
@@ -270,7 +270,7 @@ ptr<resp_msg> raft_server::handle_install_snapshot_req(req_msg& req, std::unique
         p_wn("received an install snapshot request (%" PRIu64 ") which has lower term "
              "than this server (%" PRIu64 "), decline the request",
              req.get_term(), state_->get_term());
-        return resp;
+        ASYNC_RETURN(resp);
     }
 
     std::vector<ptr<log_entry>>& entries(req.log_entries());
@@ -278,7 +278,7 @@ ptr<resp_msg> raft_server::handle_install_snapshot_req(req_msg& req, std::unique
          entries[0]->get_val_type() != log_val_type::snp_sync_req ) {
         p_wn("Receive an invalid InstallSnapshotRequest due to "
              "bad log entries or bad log entry value");
-        return resp;
+        ASYNC_RETURN(resp);
     }
 
     ptr<snapshot_sync_req> sync_req =
@@ -295,10 +295,10 @@ ptr<resp_msg> raft_server::handle_install_snapshot_req(req_msg& req, std::unique
         done_ctx->put((byte)0);
         done_ctx->pos(0);
         resp->set_ctx(done_ctx);
-        return resp;
+        ASYNC_RETURN(resp);
     }
 
-    if (handle_snapshot_sync_req(*sync_req, guard)) {
+    if (ASYNC_AWAIT(handle_snapshot_sync_req(*sync_req, guard))) {
         if (sync_req->get_snapshot().get_type() == snapshot::raw_binary) {
             // LCOV_EXCL_START
             // Raw binary: add received byte to offset.
@@ -320,15 +320,15 @@ ptr<resp_msg> raft_server::handle_install_snapshot_req(req_msg& req, std::unique
         }
     }
 
-    return resp;
+    ASYNC_RETURN(resp);
 }
 
-void raft_server::handle_install_snapshot_resp(resp_msg& resp) {
+AsyncTask<void> raft_server::handle_install_snapshot_resp(resp_msg& resp) {
     p_db("%s\n", resp.get_accepted() ? "accepted" : "not accepted");
     peer_itor it = peers_.find(resp.get_src());
     if (it == peers_.end()) {
         p_in("the response is from an unknown peer %d", resp.get_src());
-        return;
+        ASYNC_RETURN_VOID;
     }
 
     // if there are pending logs to be synced or commit index need to be advanced,
@@ -401,14 +401,15 @@ void raft_server::handle_install_snapshot_resp(resp_msg& resp) {
     // and the role was updated by UpdateTerm call
     // Try to match up the logs for this peer
     if (role_ == srv_role::leader && need_to_catchup) {
-        request_append_entries(p);
+        ASYNC_AWAIT(request_append_entries(p));
     }
+    ASYNC_RETURN_VOID;
 }
 
-void raft_server::handle_install_snapshot_resp_new_member(resp_msg& resp) {
+AsyncTask<void> raft_server::handle_install_snapshot_resp_new_member(resp_msg& resp) {
     if (!srv_to_join_) {
         p_in("no server to join, the response must be very old.");
-        return;
+        ASYNC_RETURN_VOID;
     }
 
     if (!resp.get_accepted()) {
@@ -427,7 +428,7 @@ void raft_server::handle_install_snapshot_resp_new_member(resp_msg& resp) {
              "maybe leader election happened in the meantime. "
              "next heartbeat or append request will cover it up.",
              resp.get_src(), resp.get_dst(), id_, leader_.load());
-        return;
+        ASYNC_RETURN_VOID;
     }
 
     ptr<snapshot> snp = sync_ctx->get_snapshot();
@@ -458,10 +459,11 @@ void raft_server::handle_install_snapshot_resp_new_member(resp_msg& resp) {
               resp.get_next_idx() );
     }
 
-    sync_log_to_new_srv(srv_to_join_->get_next_log_idx());
+    ASYNC_AWAIT(sync_log_to_new_srv(srv_to_join_->get_next_log_idx()));
+    ASYNC_RETURN_VOID;
 }
 
-bool raft_server::handle_snapshot_sync_req(snapshot_sync_req& req, std::unique_lock<std::recursive_mutex>& guard) {
+AsyncTask<bool> raft_server::handle_snapshot_sync_req(snapshot_sync_req& req, std::unique_lock<std::recursive_mutex>& guard) {
  try {
     // if offset == 0, it is the first object.
     bool is_first_obj = (req.get_offset()) ? false : true;
@@ -491,13 +493,13 @@ bool raft_server::handle_snapshot_sync_req(snapshot_sync_req& req, std::unique_l
     CbReturnCode rc = ctx_->cb_func_.call(cb_func::SaveSnapshot, &param);
     if (rc == CbReturnCode::ReturnNull) {
         p_wn("by callback, return false");
-        return false;
+        ASYNC_RETURN(false);
     }
 
     // Set flag to avoid initiating election by this node.
     if (!state_->is_receiving_snapshot()) {
         state_->set_receiving_snapshot(true);
-        ctx_->state_mgr_->save_state(*state_);
+        ASYNC_AWAIT(ctx_->state_mgr_->save_state(*state_));
         p_in("set receiving snapshot flag");
     }
     et_cnt_receiving_snapshot_ = 0;
@@ -508,9 +510,9 @@ bool raft_server::handle_snapshot_sync_req(snapshot_sync_req& req, std::unique_l
     if (req.get_snapshot().get_type() == snapshot::raw_binary) {
         // LCOV_EXCL_START
         // Raw binary type (original).
-        state_machine_->save_snapshot_data(req.get_snapshot(),
-                                           req.get_offset(),
-                                           req.get_data());
+        ASYNC_AWAIT(state_machine_->save_snapshot_data(req.get_snapshot(),
+                                                       req.get_offset(),
+                                                       req.get_data()));
         // LCOV_EXCL_STOP
 
     } else {
@@ -518,11 +520,11 @@ bool raft_server::handle_snapshot_sync_req(snapshot_sync_req& req, std::unique_l
         ulong obj_id = req.get_offset();
         buffer& buf = req.get_data();
         buf.pos(0);
-        state_machine_->save_logical_snp_obj(req.get_snapshot(),
-                                             obj_id,
-                                             buf,
-                                             is_first_obj,
-                                             is_last_obj);
+        ASYNC_AWAIT(state_machine_->save_logical_snp_obj(req.get_snapshot(),
+                                                         obj_id,
+                                                         buf,
+                                                         is_first_obj,
+                                                         is_last_obj));
         req.set_offset(obj_id);
     }
 
@@ -545,7 +547,7 @@ bool raft_server::handle_snapshot_sync_req(snapshot_sync_req& req, std::unique_l
         } exec_auto_resume([this](){ resume_state_machine_execution(); });
 
         state_->set_receiving_snapshot(false);
-        ctx_->state_mgr_->save_state(*state_);
+        ASYNC_AWAIT(ctx_->state_mgr_->save_state(*state_));
         p_in("clear receiving snapshot flag");
 
         // Only follower will run this piece of code, but let's check it again
@@ -561,7 +563,7 @@ bool raft_server::handle_snapshot_sync_req(snapshot_sync_req& req, std::unique_l
               ") from leader",
               req.get_snapshot().get_last_log_idx(),
               req.get_snapshot().get_last_log_term() );
-        if (log_store_->compact(req.get_snapshot().get_last_log_idx())) {
+        if (ASYNC_AWAIT(log_store_->compact(req.get_snapshot().get_last_log_idx()))) {
             // The state machine will not be able to commit anything before the
             // snapshot is applied, so make this synchronously with election
             // timer stopped as usually applying a snapshot may take a very
@@ -569,21 +571,21 @@ bool raft_server::handle_snapshot_sync_req(snapshot_sync_req& req, std::unique_l
             stop_election_timer();
             p_in("successfully compact the log store, will now ask the "
                  "statemachine to apply the snapshot");
-            if (!state_machine_->apply_snapshot(req.get_snapshot())) {
+            if (!ASYNC_AWAIT(state_machine_->apply_snapshot(req.get_snapshot()))) {
                 // LCOV_EXCL_START
                 p_er("failed to apply the snapshot after log compacted, "
                      "to ensure the safety, will shutdown the system");
                 ctx_->state_mgr_->system_exit(raft_err::N12_apply_snapshot_failed);
                 _sys_exit(-1);
-                return false;
+                ASYNC_RETURN(false);
                 // LCOV_EXCL_STOP
             }
 
             auto snap_conf = req.get_snapshot().get_last_config();
             ptr<cluster_config> c_conf = get_config();
             if (snap_conf->get_log_idx() > c_conf->get_log_idx()) {
-                ctx_->state_mgr_->save_config(*snap_conf);
-                reconfigure(snap_conf);
+                ASYNC_AWAIT(ctx_->state_mgr_->save_config(*snap_conf));
+                ASYNC_AWAIT(reconfigure(snap_conf));
                 c_conf = get_config();
             } else {
                 p_in("snapshot config idx %" PRIu64 " prev idx %" PRIu64
@@ -601,7 +603,7 @@ bool raft_server::handle_snapshot_sync_req(snapshot_sync_req& req, std::unique_l
             quick_commit_index_ = req.get_snapshot().get_last_log_idx();
             lagging_sm_target_index_ = req.get_snapshot().get_last_log_idx();
 
-            ctx_->state_mgr_->save_state(*state_);
+            ASYNC_AWAIT(ctx_->state_mgr_->save_state(*state_));
 
             ptr<snapshot> new_snp = cs_new<snapshot>
                                     ( req.get_snapshot().get_last_log_idx(),
@@ -611,7 +613,7 @@ bool raft_server::handle_snapshot_sync_req(snapshot_sync_req& req, std::unique_l
                                       req.get_snapshot().get_type() );
             set_last_snapshot(new_snp);
 
-            restart_election_timer();
+            ASYNC_AWAIT(restart_election_timer());
             p_in("snapshot idx %" PRIu64 " term %" PRIu64 " is successfully applied, "
                  "log start %" PRIu64 " last idx %" PRIu64,
                  new_snp->get_last_log_idx(),
@@ -622,7 +624,7 @@ bool raft_server::handle_snapshot_sync_req(snapshot_sync_req& req, std::unique_l
         } else {
             p_er("failed to compact the log store after a snapshot is received, "
                  "will ask the leader to retry");
-            return false;
+            ASYNC_RETURN(false);
         }
     }
 
@@ -631,11 +633,11 @@ bool raft_server::handle_snapshot_sync_req(snapshot_sync_req& req, std::unique_l
     p_er("failed to handle snapshot installation due to system errors");
     ctx_->state_mgr_->system_exit(raft_err::N13_snapshot_install_failed);
     _sys_exit(-1);
-    return false;
+    ASYNC_RETURN(false);
     // LCOV_EXCL_STOP
  }
 
-    return true;
+    ASYNC_RETURN(true);
 }
 
 } // namespace nuraft;

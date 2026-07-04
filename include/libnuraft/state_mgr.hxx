@@ -21,6 +21,7 @@ limitations under the License.
 #ifndef _STATE_MGR_HXX_
 #define _STATE_MGR_HXX_
 
+#include "async_compat.hxx"
 #include "basic_types.hxx"
 #include "pp_util.hxx"
 #include "ptr.hxx"
@@ -45,21 +46,21 @@ public:
      *
      * @return Cluster config.
      */
-    virtual ptr<cluster_config> load_config() = 0;
+    virtual AsyncTask<ptr<cluster_config>> load_config() = 0;
 
     /**
      * Save given cluster config.
      *
      * @param config Cluster config to save.
      */
-    virtual void save_config(const cluster_config& config) = 0;
+    virtual AsyncTask<void> save_config(const cluster_config& config) = 0;
 
     /**
      * Save given server state.
      *
      * @param state Server state to save.
      */
-    virtual void save_state(const srv_state& state) = 0;
+    virtual AsyncTask<void> save_state(const srv_state& state) = 0;
 
     /**
      * Load the last saved server state.
@@ -71,7 +72,7 @@ public:
      *
      * @param Server state.
      */
-    virtual ptr<srv_state> read_state() = 0;
+    virtual AsyncTask<ptr<srv_state>> read_state() = 0;
 
     /**
      * Get instance of user-defined Raft log store.

@@ -32,7 +32,7 @@ limitations under the License.
 
 namespace nuraft {
 
-raft_server::PrioritySetResult
+AsyncTask<raft_server::PrioritySetResult>
 raft_server::set_priority(const int srv_id,
                           const int new_priority,
                           bool broadcast_when_leader_exists) {
@@ -45,13 +45,13 @@ raft_server::set_priority(const int srv_id,
         if (!is_leader_alive()) {
             p_wn("No live leader now, broadcast priority change");
             broadcast_priority_change(srv_id, new_priority);
-            return PrioritySetResult::BROADCAST;
+            ASYNC_RETURN(PrioritySetResult::BROADCAST);
         } else if (broadcast_when_leader_exists) {
             p_wn("Leader is present but broadcasting priority change as requested");
             broadcast_priority_change(srv_id, new_priority);
-            return PrioritySetResult::BROADCAST;
+            ASYNC_RETURN(PrioritySetResult::BROADCAST);
         }
-        return PrioritySetResult::IGNORED;
+        ASYNC_RETURN(PrioritySetResult::IGNORED);
     }
 
     if (id_ == srv_id && new_priority == 0) {
@@ -61,7 +61,7 @@ raft_server::set_priority(const int srv_id,
         // immediately yield its leadership.
         // So in this case, boradcast this change.
         broadcast_priority_change(srv_id, new_priority);
-        return PrioritySetResult::BROADCAST;
+        ASYNC_RETURN(PrioritySetResult::BROADCAST);
     }
 
     // Clone current cluster config.
@@ -102,9 +102,9 @@ raft_server::set_priority(const int srv_id,
     config_changing_ = true;
     uncommitted_config_ = cloned_config;
 
-    store_log_entry(entry);
-    request_append_entries();
-    return PrioritySetResult::SET;
+    ASYNC_AWAIT(store_log_entry(entry));
+    ASYNC_AWAIT(request_append_entries());
+    ASYNC_RETURN(PrioritySetResult::SET);
 }
 
 void raft_server::broadcast_priority_change(const int srv_id,
@@ -157,7 +157,7 @@ void raft_server::broadcast_priority_change(const int srv_id,
     }
 }
 
-ptr<resp_msg> raft_server::handle_priority_change_req(req_msg& req) {
+AsyncTask<ptr<resp_msg>> raft_server::handle_priority_change_req(req_msg& req) {
     // NOTE: now this function is protected by lock.
     ptr<resp_msg> resp
         ( cs_new<resp_msg>
@@ -169,18 +169,18 @@ ptr<resp_msg> raft_server::handle_priority_change_req(req_msg& req) {
     std::vector< ptr<log_entry> >& v = req.log_entries();
     if (!v.size()) {
         p_wn("no log entry");
-        return resp;
+        ASYNC_RETURN(resp);
     }
     if (v[0]->is_buf_null()) {
         p_wn("empty buffer");
-        return resp;
+        ASYNC_RETURN(resp);
     }
 
     buffer& buf = v[0]->get_buf();
     buf.pos(0);
     if (buf.size() < sz_int * 2) {
         p_wn("wrong buffer size: %zu", buf.size());
-        return resp;
+        ASYNC_RETURN(resp);
     }
 
     int32 t_id = buf.get_int();
@@ -198,12 +198,12 @@ ptr<resp_msg> raft_server::handle_priority_change_req(req_msg& req) {
             p_in("change peer %d priority: %d -> %d",
                  t_id, s_conf->get_priority(), t_priority);
             s_conf->set_priority(t_priority);
-            return resp;
+            ASYNC_RETURN(resp);
         }
     }
     p_wn("cannot find peer %d", t_id);
 
-    return resp;
+    ASYNC_RETURN(resp);
 }
 
 void raft_server::handle_priority_change_resp(resp_msg& resp) {

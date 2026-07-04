@@ -128,32 +128,26 @@ struct resp_appendix {
     uint64_t sm_committed_idx_;
 };
 
-void raft_server::append_entries_in_bg() {
-    std::string thread_name = "nuraft_append";
-#ifdef __linux__
-    pthread_setname_np(pthread_self(), thread_name.c_str());
-#elif __APPLE__
-    pthread_setname_np(thread_name.c_str());
-#endif
-
-    p_in("bg append_entries thread initiated");
-    do {
-        bg_append_ea_->wait();
-        bg_append_ea_->reset();
+AsyncTask<void> raft_server::append_entries_in_bg() {
+    p_in("bg append_entries coroutine initiated");
+    while (true) {
+        ASYNC_AWAIT(bg_append_baton_.wait());
+        bg_append_baton_.reset();
         if (stopping_) break;
-
-        append_entries_in_bg_exec();
-    } while (!stopping_);
+        ASYNC_AWAIT(append_entries_in_bg_exec());
+    }
     append_bg_stopped_ = true;
-    p_in("bg append_entries thread terminated");
+    p_in("bg append_entries coroutine terminated");
+    ASYNC_RETURN_VOID;
 }
 
-void raft_server::append_entries_in_bg_exec() {
+AsyncTask<void> raft_server::append_entries_in_bg_exec() {
     recur_lock(lock_);
-    request_append_entries();
+    ASYNC_AWAIT(request_append_entries());
+    ASYNC_RETURN_VOID;
 }
 
-void raft_server::request_append_entries() {
+AsyncTask<void> raft_server::request_append_entries() {
     // Special case:
     //   1) one-node cluster, OR
     //   2) quorum size == 1 (including leader).
@@ -164,30 +158,31 @@ void raft_server::request_append_entries() {
     if ( peers_.size() == 0 ||
          get_quorum_for_commit() == 0 ) {
         uint64_t leader_index = get_current_leader_index();
-        commit(leader_index);
-        return;
+        ASYNC_AWAIT(commit(leader_index));
+        ASYNC_RETURN_VOID;
     }
 
     for (peer_itor it = peers_.begin(); it != peers_.end(); ++it) {
-        request_append_entries(it->second);
+        ASYNC_AWAIT(request_append_entries(it->second));
     }
+    ASYNC_RETURN_VOID;
 }
 
-bool raft_server::request_append_entries(ptr<peer> p) {
+AsyncTask<bool> raft_server::request_append_entries(ptr<peer> p) {
     static timer_helper chk_timer(1000*1000);
 
     // Checking the validity of role first.
     if (role_ != srv_role::leader) {
         // WARNING: We should allow `write_paused_` state for
         //          graceful resignation.
-        return false;
+        ASYNC_RETURN(false);
     }
 
     cb_func::Param cb_param(id_, leader_, p->get_id());
     CbReturnCode rc = ctx_->cb_func_.call(cb_func::RequestAppendEntries, &cb_param);
     if (rc == CbReturnCode::ReturnNull) {
         p_wn("by callback, abort request_append_entries");
-        return true;
+        ASYNC_RETURN(true);
     }
 
     ptr<raft_params> params = ctx_->get_params();
@@ -226,7 +221,7 @@ bool raft_server::request_append_entries(ptr<peer> p) {
                     // When the quorum size is 1 and the server is idle, there is no
                     // opportunity to commit pending logs
                     uint64_t leader_index = get_current_leader_index();
-                    commit(leader_index);
+                    ASYNC_AWAIT(commit(leader_index));
                 }
             }
 
@@ -302,7 +297,7 @@ bool raft_server::request_append_entries(ptr<peer> p) {
         if (snapshot_io_mgr::instance().has_pending_request(this, p->get_id())) {
             p_tr( "previous snapshot request for peer %d already exists",
                   p->get_id() );
-            return true;
+            ASYNC_RETURN(true);
         }
     }
 
@@ -315,7 +310,7 @@ bool raft_server::request_append_entries(ptr<peer> p) {
             p->set_rsv_msg(nullptr, nullptr);
             p_in("found reserved message to peer %d, type %d",
                     p->get_id(), msg->get_type());
-            return send_request(p, msg, m_handler);
+            ASYNC_RETURN(send_request(p, msg, m_handler));
         }
     } else {
         ulong last_streamed_log_idx = p->get_last_streamed_log_idx();
@@ -332,7 +327,7 @@ bool raft_server::request_append_entries(ptr<peer> p) {
         if (streaming || p->make_busy()) {
             p_tr("send request to %d, streaming: %d, is_busy: %d\n", (int)p->get_id(),
                  streaming, p->is_busy());
-            msg = create_append_entries_req(p, last_streamed_log_idx);
+            msg = ASYNC_AWAIT(create_append_entries_req(p, last_streamed_log_idx));
             m_handler = resp_handler_;
 
             if (msg) {
@@ -363,7 +358,7 @@ bool raft_server::request_append_entries(ptr<peer> p) {
                 }
 
                 if (streaming || make_busy_result) {
-                    return send_request(p, msg, m_handler, streaming);
+                    ASYNC_RETURN(send_request(p, msg, m_handler, streaming));
                 }
             } else {
                 if (!streaming) {
@@ -375,7 +370,7 @@ bool raft_server::request_append_entries(ptr<peer> p) {
                     // If this is an async snapshot request, invoke IO thread.
                     snapshot_io_mgr::instance().invoke();
                 }
-                return true;
+                ASYNC_RETURN(true);
             }
         }
     }
@@ -401,7 +396,7 @@ bool raft_server::request_append_entries(ptr<peer> p) {
                  "will suppress it from now", p->get_id());
         }
     }
-    return false;
+    ASYNC_RETURN(false);
 }
 
 bool raft_server::send_request(ptr<peer>& p,
@@ -463,8 +458,8 @@ bool raft_server::send_request(ptr<peer>& p,
     return true;
 }
 
-ptr<req_msg> raft_server::create_append_entries_req(ptr<peer>& pp ,
-                                                    ulong custom_last_log_idx) {
+AsyncTask<ptr<req_msg>> raft_server::create_append_entries_req(ptr<peer>& pp ,
+                                                                ulong custom_last_log_idx) {
     peer& p = *pp;
     ulong cur_nxt_idx(0L);
     ulong commit_idx(0L);
@@ -499,7 +494,7 @@ ptr<req_msg> raft_server::create_append_entries_req(ptr<peer>& pp ,
               last_log_idx, cur_nxt_idx );
         ctx_->state_mgr_->system_exit(raft_err::N8_peer_last_log_idx_too_large);
         _sys_exit(-1);
-        return ptr<req_msg>();
+        ASYNC_RETURN(ptr<req_msg>());
         // LCOV_EXCL_STOP
     }
 
@@ -580,8 +575,8 @@ ptr<req_msg> raft_server::create_append_entries_req(ptr<peer>& pp ,
                   pp->is_snapshot_sync_needed() );
 
             bool succeeded_out = false;
-            return create_sync_snapshot_req( pp, last_log_idx, term,
-                                             commit_idx, succeeded_out );
+            ASYNC_RETURN(ASYNC_AWAIT(create_sync_snapshot_req( pp, last_log_idx, term,
+                                                               commit_idx, succeeded_out )));
         }
 
         // Cannot recover using snapshot. Return here to protect the leader.
@@ -612,7 +607,7 @@ ptr<req_msg> raft_server::create_append_entries_req(ptr<peer>& pp ,
             cs_new<log_entry>(0, custom_noti->serialize(), log_val_type::custom);
 
         req->log_entries().push_back(custom_noti_le);
-        return req;
+        ASYNC_RETURN(req);
     }
 
     ulong last_log_term = term_for_log(last_log_idx);
@@ -662,10 +657,10 @@ ptr<req_msg> raft_server::create_append_entries_req(ptr<peer>& pp ,
         }
     }
 
-    return req;
+    ASYNC_RETURN(req);
 }
 
-folly::coro::Task<ptr<resp_msg>>
+AsyncTask<ptr<resp_msg>>
 raft_server::handle_append_entries(req_msg& req) {
     // Follower's hot-path RPC handler.  Returns Task<> so the only blocking point — the durability wait at the end
     // of the durable-flush phase — becomes a `co_await durability_signal_.wait_until(target)` that frees the reactor
@@ -697,7 +692,7 @@ raft_server::handle_append_entries(req_msg& req) {
              params->heart_beat_interval_ *
                  raft_limits_.full_consensus_follower_limit_);
 
-        co_return nullptr;
+        ASYNC_RETURN(nullptr);
     }
 
     bool supp_exp_warning = false;
@@ -713,7 +708,7 @@ raft_server::handle_append_entries(req_msg& req) {
         if (my_config && !my_config->is_new_joiner()) {
             p_in("catch-up process is done, clearing the flag");
             state_->set_catching_up(false);
-            ctx_->state_mgr_->save_state(*state_);
+            ASYNC_AWAIT(ctx_->state_mgr_->save_state(*state_));
         }
         supp_exp_warning = true;
     }
@@ -737,7 +732,7 @@ raft_server::handle_append_entries(req_msg& req) {
 
     if (req.get_term() == state_->get_term()) {
         if (role_ == srv_role::candidate) {
-            become_follower();
+            ASYNC_AWAIT(become_follower());
         } else if (role_ == srv_role::leader) {
             p_wn( "Receive AppendEntriesRequest from another leader (%d) "
                   "with same term, there must be a bug. Invoking the callback.",
@@ -753,7 +748,7 @@ raft_server::handle_append_entries(req_msg& req) {
             } else {
                 p_wn("callback function returned response, send it back");
             }
-            co_return req_resp.resp;
+            ASYNC_RETURN(req_resp.resp);
 
         } else {
             update_target_priority();
@@ -838,7 +833,7 @@ raft_server::handle_append_entries(req_msg& req) {
         }
         resp->set_next_batch_size_hint_in_bytes(
             state_machine_->get_next_batch_size_hint_in_bytes());
-        co_return resp;
+        ASYNC_RETURN(resp);
     }
 
     // --- Now this node is a follower, and given log is okay. ---
@@ -879,9 +874,9 @@ raft_server::handle_append_entries(req_msg& req) {
 
         // Since this decline is on purpose, we should not let this server
         // initiaite leader election.
-        restart_election_timer();
+        ASYNC_AWAIT(restart_election_timer());
 
-        co_return resp;
+        ASYNC_RETURN(resp);
     }
 
     // Reset timer.
@@ -904,7 +899,7 @@ raft_server::handle_append_entries(req_msg& req) {
         while ( log_idx < log_store_->next_slot() &&
                 cnt < req.log_entries().size() )
         {
-            if ( log_store_->term_at(log_idx) ==
+            if ( ASYNC_AWAIT(log_store_->term_at(log_idx)) ==
                      req.log_entries().at(cnt)->get_term() ) {
                 log_idx++;
                 cnt++;
@@ -954,19 +949,19 @@ raft_server::handle_append_entries(req_msg& req) {
 
             for ( uint64_t ii = 0; ii < my_last_log_idx - log_idx + 1; ++ii ) {
                 uint64_t idx = my_last_log_idx - ii;
-                ptr<log_entry> old_entry = log_store_->entry_at(idx);
+                ptr<log_entry> old_entry = ASYNC_AWAIT(log_store_->entry_at(idx));
                 ptr<buffer> buf = old_entry->get_buf_ptr();
                 if (old_entry->get_val_type() == log_val_type::app_log) {
                     buf->pos(0);
-                    state_machine_->rollback_ext
-                        ( state_machine::ext_op_params( idx, buf ) );
+                    ASYNC_AWAIT(state_machine_->rollback_ext
+                        ( state_machine::ext_op_params( idx, buf ) ));
                     p_in( "rollback log %" PRIu64 ", term %" PRIu64,
                           idx, old_entry->get_term() );
 
                 } else if (old_entry->get_val_type() == log_val_type::conf) {
                     ptr<cluster_config> conf_to_rollback =
                         cluster_config::deserialize(*buf);
-                    state_machine_->rollback_config(idx, conf_to_rollback);
+                    ASYNC_AWAIT(state_machine_->rollback_config(idx, conf_to_rollback));
                     p_in( "revert from a prev config change to config at %" PRIu64,
                           get_config()->get_log_idx() );
                     config_changing_ = false;
@@ -981,13 +976,13 @@ raft_server::handle_append_entries(req_msg& req) {
             ptr<log_entry> entry = req.log_entries().at(cnt);
             p_in("overwrite at %" PRIu64 ", term %" PRIu64 ", timestamp %" PRIu64 "\n",
                  log_idx, entry->get_term(), entry->get_timestamp());
-            store_log_entry(entry, log_idx);
+            ASYNC_AWAIT(store_log_entry(entry, log_idx));
 
             if (entry->get_val_type() == log_val_type::app_log) {
                 ptr<buffer> buf = entry->get_buf_ptr();
                 buf->pos(0);
-                state_machine_->pre_commit_ext
-                    ( state_machine::ext_op_params( log_idx, buf ) );
+                ASYNC_AWAIT(state_machine_->pre_commit_ext
+                    ( state_machine::ext_op_params( log_idx, buf ) ));
 
             } else if(entry->get_val_type() == log_val_type::conf) {
                 p_in("receive a config change from leader at %" PRIu64, log_idx);
@@ -997,7 +992,7 @@ raft_server::handle_append_entries(req_msg& req) {
             log_idx += 1;
             cnt += 1;
 
-            if (stopping_) co_return resp;
+            if (stopping_) ASYNC_RETURN(resp);
         }
         p_db("[after OVWR] log_idx: %" PRIu64 ", count: %zu", log_idx, cnt);
 
@@ -1011,7 +1006,7 @@ raft_server::handle_append_entries(req_msg& req) {
             ptr<log_entry> entry = req.log_entries().at( cnt++ );
             p_tr("append at %" PRIu64 ", term %" PRIu64 ", timestamp %" PRIu64 "\n",
                  log_store_->next_slot(), entry->get_term(), entry->get_timestamp());
-            ulong idx_for_entry = store_log_entry(entry);
+            ulong idx_for_entry = ASYNC_AWAIT(store_log_entry(entry));
             if (entry->get_val_type() == log_val_type::conf) {
                 p_in( "receive a config change from leader at %" PRIu64,
                       idx_for_entry );
@@ -1020,11 +1015,11 @@ raft_server::handle_append_entries(req_msg& req) {
             } else if(entry->get_val_type() == log_val_type::app_log) {
                 ptr<buffer> buf = entry->get_buf_ptr();
                 buf->pos(0);
-                state_machine_->pre_commit_ext
-                    ( state_machine::ext_op_params( idx_for_entry, buf ) );
+                ASYNC_AWAIT(state_machine_->pre_commit_ext
+                    ( state_machine::ext_op_params( idx_for_entry, buf ) ));
             }
 
-            if (stopping_) co_return resp;
+            if (stopping_) ASYNC_RETURN(resp);
         }
 
         // End of batch.
@@ -1037,10 +1032,7 @@ raft_server::handle_append_entries(req_msg& req) {
             if (last_durable_index < target) {
                 p_tr("durable index %" PRIu64 ", co_await durability_signal_.wait_until(%" PRIu64 ")",
                      last_durable_index, target);
-                // Suspends the coroutine — releases the reactor thread until the log-store adapter calls
-                // notify_durable() with a tail >= target. Multi-waiter: concurrent handle_append_entries coros for
-                // the same group waiting on different targets all wake in one advance() pass.
-                co_await durability_signal_.wait_until(target);
+                ASYNC_AWAIT(durability_signal_.wait_until(target));
                 p_tr("wake up, durable index %" PRIu64, log_store_->last_durable_index());
             }
         }
@@ -1086,12 +1078,12 @@ raft_server::handle_append_entries(req_msg& req) {
     //   be greater than the last log index this server already has. We should
     //   always compare the target index with current precommit index, and take
     //   it only when it is greater than the previous one.
-    bool pc_updated = try_update_precommit_index(target_precommit_index);
+    bool pc_updated = ASYNC_AWAIT(try_update_precommit_index(target_precommit_index));
     if (!pc_updated) {
         // If updating `precommit_index_` failed, we SHOULD NOT update
         // commit index as well.
     } else {
-        commit( std::min( req.get_commit_idx(), target_precommit_index ) );
+        ASYNC_AWAIT(commit( std::min( req.get_commit_idx(), target_precommit_index ) ));
     }
 
     resp->accept(target_precommit_index + 1);
@@ -1112,7 +1104,7 @@ raft_server::handle_append_entries(req_msg& req) {
     // Restart election timer here, as this function may take long time.
     if ( req.get_term() == state_->get_term() &&
          role_ == srv_role::follower ) {
-        restart_election_timer();
+        ASYNC_AWAIT(restart_election_timer());
     }
 
     int64 bs_hint = state_machine_->get_next_batch_size_hint_in_bytes();
@@ -1140,10 +1132,10 @@ raft_server::handle_append_entries(req_msg& req) {
 
     out_of_log_range_ = false;
 
-    co_return resp;
+    ASYNC_RETURN(resp);
 }
 
-bool raft_server::try_update_precommit_index(ulong desired, const size_t MAX_ATTEMPTS) {
+AsyncTask<bool> raft_server::try_update_precommit_index(ulong desired, const size_t MAX_ATTEMPTS) {
     // If `MAX_ATTEMPTS == 0`, try forever.
     size_t num_attempts = 0;
     ulong prev_precommit_index = precommit_index_;
@@ -1151,26 +1143,26 @@ bool raft_server::try_update_precommit_index(ulong desired, const size_t MAX_ATT
             (num_attempts < MAX_ATTEMPTS || MAX_ATTEMPTS == 0) ) {
         if ( precommit_index_.compare_exchange_strong( prev_precommit_index,
                                                        desired ) ) {
-            return true;
+            ASYNC_RETURN(true);
         }
         // Otherwise: retry until `precommit_index_` is equal to or greater than
         //            `desired`.
         num_attempts++;
     }
     if (precommit_index_ >= desired) {
-        return true;
+        ASYNC_RETURN(true);
     }
     p_er("updating precommit_index_ failed after %zu/%zu attempts, "
          "last seen precommit_index_ %" PRIu64 ", target %" PRIu64,
          num_attempts, MAX_ATTEMPTS, prev_precommit_index, desired);
-    return false;
+    ASYNC_RETURN(false);
 }
 
-void raft_server::handle_append_entries_resp(resp_msg& resp) {
+AsyncTask<void> raft_server::handle_append_entries_resp(resp_msg& resp) {
     peer_itor it = peers_.find(resp.get_src());
     if (it == peers_.end()) {
         p_in("the response is from an unknown peer %d", resp.get_src());
-        return;
+        ASYNC_RETURN_VOID;
     }
 
     check_srv_to_leave_timeout();
@@ -1185,7 +1177,7 @@ void raft_server::handle_append_entries_resp(resp_msg& resp) {
              srv_to_leave_target_idx_);
         remove_peer_from_peers(srv_to_leave_);
         reset_srv_to_leave();
-        return;
+        ASYNC_RETURN_VOID;
     }
 
     // If there are pending logs to be synced or commit index need to be advanced,
@@ -1295,7 +1287,7 @@ void raft_server::handle_append_entries_resp(resp_msg& resp) {
         //   However, such decreased `committed_index` should not
         //   cause any problem, as it will be gracefully handled in
         //   `commit()` function below.
-        commit( committed_index );
+        ASYNC_AWAIT(commit( committed_index ));
 
         // As commit might send requests, so refresh streamed log idx here
         last_streamed_log_idx = p->get_last_streamed_log_idx();
@@ -1413,11 +1405,11 @@ void raft_server::handle_append_entries_resp(resp_msg& resp) {
                                                      new_conf_buf,
                                                      log_val_type::conf,
                                                      timer_helper::get_timeofday_us() ) );
-            store_log_entry(entry);
+            ASYNC_AWAIT(store_log_entry(entry));
             config_changing_ = true;
             uncommitted_config_ = new_conf;
-            request_append_entries();
-            return;
+            ASYNC_AWAIT(request_append_entries());
+            ASYNC_RETURN_VOID;
         }
     }
 
@@ -1449,8 +1441,8 @@ void raft_server::handle_append_entries_resp(resp_msg& resp) {
             return this->ctx_->get_params()->election_timeout_upper_bound_ +
                    this->ctx_->get_params()->election_timeout_lower_bound_;
         };
-        become_follower();
-        update_rand_timeout();
+        ASYNC_AWAIT(become_follower());
+        ASYNC_AWAIT(update_rand_timeout());
 
         // Clear live flag to avoid pre-vote rejection.
         hb_alive_ = false;
@@ -1475,7 +1467,7 @@ void raft_server::handle_append_entries_resp(resp_msg& resp) {
 
         req->log_entries().push_back(custom_noti_le);
         p->send_req(p, req, resp_handler_);
-        return;
+        ASYNC_RETURN_VOID;
     }
 
     if (bs_hint < 0) {
@@ -1493,12 +1485,13 @@ void raft_server::handle_append_entries_resp(resp_msg& resp) {
         if (need_to_catchup) {
             p_db("reqeust append entries need to catchup, p %d\n",
                  (int)p->get_id());
-            request_append_entries(p);
+            ASYNC_AWAIT(request_append_entries(p));
         }
         if (status_check_timer_.timeout_and_reset()) {
             check_overall_status();
         }
     }
+    ASYNC_RETURN_VOID;
 }
 
 uint64_t raft_server::get_current_leader_index() {

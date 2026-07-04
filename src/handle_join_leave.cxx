@@ -35,7 +35,7 @@ limitations under the License.
 
 namespace nuraft {
 
-ptr<resp_msg> raft_server::handle_add_srv_req(req_msg& req) {
+AsyncTask<ptr<resp_msg>> raft_server::handle_add_srv_req(req_msg& req) {
     std::vector< ptr<log_entry> >& entries = req.log_entries();
     ptr<resp_msg> resp = cs_new<resp_msg>
                          ( state_->get_term(),
@@ -48,13 +48,13 @@ ptr<resp_msg> raft_server::handle_add_srv_req(req_msg& req) {
         p_db( "bad add server request as we are expecting one log entry "
               "with value type of ClusterServer" );
         resp->set_result_code(cmd_result_code::BAD_REQUEST);
-        return resp;
+        ASYNC_RETURN(resp);
     }
 
     if (role_ != srv_role::leader || write_paused_) {
         p_er("this is not a leader, cannot handle AddServerRequest");
         resp->set_result_code(cmd_result_code::NOT_LEADER);
-        return resp;
+        ASYNC_RETURN(resp);
     }
 
     // Before checking duplicate ID, confirm srv_to_leave_ is gone.
@@ -72,14 +72,14 @@ ptr<resp_msg> raft_server::handle_add_srv_req(req_msg& req) {
               "id with existing server %d",
               srv_conf->get_id() );
         resp->set_result_code(cmd_result_code::SERVER_ALREADY_EXISTS);
-        return resp;
+        ASYNC_RETURN(resp);
     }
 
     if (config_changing_) {
         // the previous config has not committed yet
         p_wn("previous config has not committed yet");
         resp->set_result_code(cmd_result_code::CONFIG_CHANGING);
-        return resp;
+        ASYNC_RETURN(resp);
     }
 
     if (srv_to_join_) {
@@ -103,7 +103,7 @@ ptr<resp_msg> raft_server::handle_add_srv_req(req_msg& req) {
 
         if (last_active_ms <= sync_timeout) {
             resp->set_result_code(cmd_result_code::SERVER_IS_JOINING);
-            return resp;
+            ASYNC_RETURN(resp);
         }
         // Otherwise: activity timeout, reset the server.
         p_wn("activity timeout (last activity %" PRIu64 " ms ago), start over",
@@ -129,7 +129,7 @@ ptr<resp_msg> raft_server::handle_add_srv_req(req_msg& req) {
                          ( conf_to_add_, *ctx_, exec, l_ );
     invite_srv_to_join_cluster();
     resp->accept(log_store_->next_slot());
-    return resp;
+    ASYNC_RETURN(resp);
 }
 
 void raft_server::invite_srv_to_join_cluster() {
@@ -152,7 +152,7 @@ void raft_server::invite_srv_to_join_cluster() {
          srv_to_join_->get_endpoint().c_str());
 }
 
-ptr<resp_msg> raft_server::handle_join_cluster_req(req_msg& req) {
+AsyncTask<ptr<resp_msg>> raft_server::handle_join_cluster_req(req_msg& req) {
     std::vector<ptr<log_entry>>& entries = req.log_entries();
     ptr<resp_msg> resp = cs_new<resp_msg>
                          ( state_->get_term(),
@@ -163,7 +163,7 @@ ptr<resp_msg> raft_server::handle_join_cluster_req(req_msg& req) {
          entries[0]->get_val_type() != log_val_type::conf ) {
         p_in("receive an invalid JoinClusterRequest as the log entry value "
              "doesn't meet the requirements");
-        return resp;
+        ASYNC_RETURN(resp);
     }
 
     ptr<cluster_config> cur_config = get_config();
@@ -203,14 +203,14 @@ ptr<resp_msg> raft_server::handle_join_cluster_req(req_msg& req) {
             p_in("this server is already in the cluster and request is from the same "
                  "cluster, accepting");
             resp->accept(quick_commit_index_.load() + 1);
-            return resp;
+            ASYNC_RETURN(resp);
         }
 
         // Otherwise, the join request came from a different cluster.
         // Such request should never be accepted.
         p_in("this server is already in a cluster and request is from a different "
              "cluster, rejecting");
-        return resp;
+        ASYNC_RETURN(resp);
     }
 
     // Handle Race Condition: Simultaneous Add Server
@@ -237,7 +237,7 @@ ptr<resp_msg> raft_server::handle_join_cluster_req(req_msg& req) {
 
             // Reject their request. They will receive this, see my lower ID,
             // and yield.
-            return resp;
+            ASYNC_RETURN(resp);
         }
     }
 
@@ -269,7 +269,7 @@ ptr<resp_msg> raft_server::handle_join_cluster_req(req_msg& req) {
 
     state_->set_voted_for(-1);
     state_->set_term(req.get_term());
-    ctx_->state_mgr_->save_state(*state_);
+    ASYNC_AWAIT(ctx_->state_mgr_->save_state(*state_));
 
     cb_func::Param follower_param(id_, leader_);
     uint64_t my_term = state_->get_term();
@@ -282,19 +282,19 @@ ptr<resp_msg> raft_server::handle_join_cluster_req(req_msg& req) {
     //          committed config (the first config that includes this server),
     //          this server will remove itself immediately by replaying
     //          previous config which does not include this server.
-    ctx_->state_mgr_->save_config(*c_config);
-    reconfigure(c_config);
+    ASYNC_AWAIT(ctx_->state_mgr_->save_config(*c_config));
+    ASYNC_AWAIT(reconfigure(c_config));
 
     resp->accept( quick_commit_index_.load() + 1 );
-    return resp;
+    ASYNC_RETURN(resp);
 }
 
-void raft_server::handle_join_cluster_resp(resp_msg& resp) {
+AsyncTask<void> raft_server::handle_join_cluster_resp(resp_msg& resp) {
     if (srv_to_join_ && srv_to_join_ == resp.get_peer()) {
         if (resp.get_accepted()) {
             p_in("new server (%d) confirms it will join, "
                  "start syncing logs to it", srv_to_join_->get_id());
-            sync_log_to_new_srv(resp.get_next_idx());
+            ASYNC_AWAIT(sync_log_to_new_srv(resp.get_next_idx()));
         } else {
             p_wn("new server (%d) cannot accept the invitation, give up",
                  srv_to_join_->get_id());
@@ -302,9 +302,10 @@ void raft_server::handle_join_cluster_resp(resp_msg& resp) {
     } else {
         p_wn("no server to join, drop the message");
     }
+    ASYNC_RETURN_VOID;
 }
 
-void raft_server::sync_log_to_new_srv(ulong start_idx) {
+AsyncTask<void> raft_server::sync_log_to_new_srv(ulong start_idx) {
     p_db("[SYNC LOG] peer %d start idx %" PRIu64 ", my log start idx %" PRIu64,
          srv_to_join_->get_id(), start_idx, log_store_->start_index());
     // only sync committed logs
@@ -354,8 +355,8 @@ void raft_server::sync_log_to_new_srv(ulong start_idx) {
         store_log_entry(entry);
         config_changing_ = true;
         uncommitted_config_ = new_conf;
-        request_append_entries();
-        return;
+        ASYNC_AWAIT(request_append_entries());
+        ASYNC_RETURN_VOID;
     }
 
     ptr<req_msg> req;
@@ -366,16 +367,16 @@ void raft_server::sync_log_to_new_srv(ulong start_idx) {
     if (/* start_idx > 0 && */ start_idx < log_store_->start_index()) {
         srv_to_join_snp_retry_required_ = false;
         bool succeeded_out = false;
-        req = create_sync_snapshot_req( srv_to_join_,
-                                        start_idx,
-                                        state_->get_term(),
-                                        quick_commit_index_,
-                                        succeeded_out );
+        req = ASYNC_AWAIT(create_sync_snapshot_req( srv_to_join_,
+                                                    start_idx,
+                                                    state_->get_term(),
+                                                    quick_commit_index_,
+                                                    succeeded_out ));
         if (!succeeded_out) {
             // If reading snapshot fails, enable HB temporarily to retry it.
             srv_to_join_snp_retry_required_ = true;
             enable_hb_for_peer(*srv_to_join_);
-            return;
+            ASYNC_RETURN_VOID;
         }
 
     } else {
@@ -402,9 +403,10 @@ void raft_server::sync_log_to_new_srv(ulong start_idx) {
         // Asynchronous IO: invoke the thread.
         snapshot_io_mgr::instance().invoke();
     }
+    ASYNC_RETURN_VOID;
 }
 
-ptr<resp_msg> raft_server::handle_log_sync_req(req_msg& req) {
+AsyncTask<ptr<resp_msg>> raft_server::handle_log_sync_req(req_msg& req) {
     std::vector<ptr<log_entry>>& entries = req.log_entries();
     ptr<resp_msg> resp
         ( cs_new<resp_msg>
@@ -419,37 +421,38 @@ ptr<resp_msg> raft_server::handle_log_sync_req(req_msg& req) {
         p_wn("receive an invalid LogSyncRequest as the log entry value "
              "doesn't meet the requirements: entries size %zu",
              entries.size() );
-        return resp;
+        ASYNC_RETURN(resp);
     }
 
     if (!state_->is_catching_up()) {
         p_wn("This server is ready for cluster, ignore the request, "
              "my next log idx %" PRIu64 "", resp->get_next_idx());
-        return resp;
+        ASYNC_RETURN(resp);
     }
 
-    log_store_->apply_pack(req.get_last_log_idx() + 1, entries[0]->get_buf());
+    ASYNC_AWAIT(log_store_->apply_pack(req.get_last_log_idx() + 1, entries[0]->get_buf()));
     p_db("last log %" PRIu64, log_store_->next_slot() - 1);
     precommit_index_ = log_store_->next_slot() - 1;
-    commit(log_store_->next_slot() - 1);
+    ASYNC_AWAIT(commit(log_store_->next_slot() - 1));
     resp->accept(log_store_->next_slot());
-    return resp;
+    ASYNC_RETURN(resp);
 }
 
-void raft_server::handle_log_sync_resp(resp_msg& resp) {
+AsyncTask<void> raft_server::handle_log_sync_resp(resp_msg& resp) {
     if (srv_to_join_) {
         p_db("srv_to_join: %d\n", srv_to_join_->get_id());
         // we are reusing heartbeat interval value to indicate when to stop retry
         srv_to_join_->resume_hb_speed();
         srv_to_join_->set_next_log_idx(resp.get_next_idx());
         srv_to_join_->set_matched_idx(resp.get_next_idx() - 1);
-        sync_log_to_new_srv(resp.get_next_idx());
+        ASYNC_AWAIT(sync_log_to_new_srv(resp.get_next_idx()));
     } else {
         p_wn("got log sync resp while srv_to_join is null");
     }
+    ASYNC_RETURN_VOID;
 }
 
-ptr<resp_msg> raft_server::handle_rm_srv_req(req_msg& req) {
+AsyncTask<ptr<resp_msg>> raft_server::handle_rm_srv_req(req_msg& req) {
     std::vector<ptr<log_entry>>& entries = req.log_entries();
     ptr<resp_msg> resp = cs_new<resp_msg>
                          ( state_->get_term(),
@@ -461,13 +464,13 @@ ptr<resp_msg> raft_server::handle_rm_srv_req(req_msg& req) {
         p_wn("bad remove server request as we are expecting "
              "one log entry with value type of int");
         resp->set_result_code(cmd_result_code::BAD_REQUEST);
-        return resp;
+        ASYNC_RETURN(resp);
     }
 
     if (role_ != srv_role::leader || write_paused_) {
         p_wn("this is not a leader, cannot handle RemoveServerRequest");
         resp->set_result_code(cmd_result_code::NOT_LEADER);
-        return resp;
+        ASYNC_RETURN(resp);
     }
 
     check_srv_to_leave_timeout();
@@ -475,7 +478,7 @@ ptr<resp_msg> raft_server::handle_rm_srv_req(req_msg& req) {
         p_wn("previous to-be-removed server %d has not left yet",
              srv_to_leave_->get_id());
         resp->set_result_code(cmd_result_code::SERVER_IS_LEAVING);
-        return resp;
+        ASYNC_RETURN(resp);
     }
     // NOTE:
     //   Although `srv_to_leave_` is not set, we should check if
@@ -487,7 +490,7 @@ ptr<resp_msg> raft_server::handle_rm_srv_req(req_msg& req) {
                  "has not left yet",
                  pp->get_id());
             resp->set_result_code(cmd_result_code::SERVER_IS_LEAVING);
-            return resp;
+            ASYNC_RETURN(resp);
         }
     }
 
@@ -495,21 +498,21 @@ ptr<resp_msg> raft_server::handle_rm_srv_req(req_msg& req) {
         // the previous config has not committed yet
         p_wn("previous config has not committed yet");
         resp->set_result_code(cmd_result_code::CONFIG_CHANGING);
-        return resp;
+        ASYNC_RETURN(resp);
     }
 
     int32 srv_id = entries[0]->get_buf().get_int();
     if (srv_id == id_) {
         p_wn("cannot request to remove leader");
         resp->set_result_code(cmd_result_code::CANNOT_REMOVE_LEADER);
-        return resp;
+        ASYNC_RETURN(resp);
     }
 
     peer_itor pit = peers_.find(srv_id);
     if (pit == peers_.end()) {
         p_wn("server %d does not exist", srv_id);
         resp->set_result_code(cmd_result_code::SERVER_NOT_FOUND);
-        return resp;
+        ASYNC_RETURN(resp);
     }
 
     ptr<peer> p = pit->second;
@@ -534,10 +537,10 @@ ptr<resp_msg> raft_server::handle_rm_srv_req(req_msg& req) {
     }
 
     resp->accept(log_store_->next_slot());
-    return resp;
+    ASYNC_RETURN(resp);
 }
 
-ptr<resp_msg> raft_server::handle_leave_cluster_req(req_msg& req) {
+AsyncTask<ptr<resp_msg>> raft_server::handle_leave_cluster_req(req_msg& req) {
     ptr<resp_msg> resp
         ( cs_new<resp_msg>( state_->get_term(),
                             msg_type::leave_cluster_response,
@@ -557,25 +560,26 @@ ptr<resp_msg> raft_server::handle_leave_cluster_req(req_msg& req) {
         resp->accept(log_store_->next_slot());
     }
 
-    return resp;
+    ASYNC_RETURN(resp);
 }
 
-void raft_server::handle_leave_cluster_resp(resp_msg& resp) {
+AsyncTask<void> raft_server::handle_leave_cluster_resp(resp_msg& resp) {
     if (!resp.get_accepted()) {
         p_db("peer doesn't accept to stepping down, stop proceeding");
-        return;
+        ASYNC_RETURN_VOID;
     }
 
     p_db("peer accepted to stepping down, removing this server from cluster");
-    rm_srv_from_cluster(resp.get_src());
+    ASYNC_AWAIT(rm_srv_from_cluster(resp.get_src()));
+    ASYNC_RETURN_VOID;
 }
 
-void raft_server::rm_srv_from_cluster(int32 srv_id) {
+AsyncTask<void> raft_server::rm_srv_from_cluster(int32 srv_id) {
     if (srv_to_leave_) {
         p_wn("to-be-removed server %d already exists, "
              "cannot remove server %d for now",
              srv_to_leave_->get_id(), srv_id);
-        return;
+        ASYNC_RETURN_VOID;
     }
 
     ptr<cluster_config> cur_conf = get_config();
@@ -627,10 +631,11 @@ void raft_server::rm_srv_from_cluster(int32 srv_id) {
              srv_id, srv_to_leave_target_idx_);
     }
 
-    request_append_entries();
+    ASYNC_AWAIT(request_append_entries());
+    ASYNC_RETURN_VOID;
 }
 
-void raft_server::handle_join_leave_rpc_err(msg_type t_msg, ptr<peer> p) {
+AsyncTask<void> raft_server::handle_join_leave_rpc_err(msg_type t_msg, ptr<peer> p) {
     if (t_msg == msg_type::leave_cluster_request) {
         p_in( "rpc failed for removing server (%d), "
               "will remove this server directly",
@@ -678,7 +683,7 @@ void raft_server::handle_join_leave_rpc_err(msg_type t_msg, ptr<peer> p) {
 
         } else {
             // Set `srv_to_leave_` and generate a log for configuration change.
-            rm_srv_from_cluster(p->get_id());
+            ASYNC_AWAIT(rm_srv_from_cluster(p->get_id()));
         }
 
     } else {
@@ -691,6 +696,7 @@ void raft_server::handle_join_leave_rpc_err(msg_type t_msg, ptr<peer> p) {
         cb_func::Param param(id_, leader_, p->get_id());
         invoke_callback(cb_func::ServerJoinFailed, &param);
     }
+    ASYNC_RETURN_VOID;
 }
 
 void raft_server::reset_srv_to_join() {

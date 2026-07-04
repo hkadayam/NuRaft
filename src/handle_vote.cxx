@@ -256,9 +256,9 @@ void raft_server::initiate_vote(bool force_vote) {
     }
 }
 
-void raft_server::request_vote(bool force_vote) {
+AsyncTask<void> raft_server::request_vote(bool force_vote) {
     state_->set_voted_for(id_);
-    ctx_->state_mgr_->save_state(*state_);
+    ASYNC_AWAIT(ctx_->state_mgr_->save_state(*state_));
     votes_granted_ += 1;
     votes_responded_ += 1;
     p_in("[VOTE INIT] my id %d, my role %s, term %" PRIu64 ", log idx %" PRIu64 ", "
@@ -271,8 +271,8 @@ void raft_server::request_vote(bool force_vote) {
     // is this the only server?
     if (votes_granted_ > get_quorum_for_election()) {
         election_completed_ = true;
-        become_leader();
-        return;
+        ASYNC_AWAIT(become_leader());
+        ASYNC_RETURN_VOID;
     }
 
     for (peer_itor it = peers_.begin(); it != peers_.end(); ++it) {
@@ -311,9 +311,10 @@ void raft_server::request_vote(bool force_vote) {
                  pp->get_id(), pp->get_endpoint().c_str());
         }
     }
+    ASYNC_RETURN_VOID;
 }
 
-ptr<resp_msg> raft_server::handle_vote_req(req_msg& req) {
+AsyncTask<ptr<resp_msg>> raft_server::handle_vote_req(req_msg& req) {
     p_in("[VOTE REQ] my role %s, from peer %d, "
          "log term: req %" PRIu64 " / mine %" PRIu64 "\n"
          "last idx: req %" PRIu64 " / mine %" PRIu64
@@ -371,7 +372,7 @@ ptr<resp_msg> raft_server::handle_vote_req(req_msg& req) {
                      id_, s_conf->get_id(),
                      s_conf->get_priority(), target_priority_);
                 p_in("decision: X (deny)\n");
-                return resp;
+                ASYNC_RETURN(resp);
             }
         }
 
@@ -379,18 +380,18 @@ ptr<resp_msg> raft_server::handle_vote_req(req_msg& req) {
              req.get_src(), resp->get_term());
         resp->accept(log_store_->next_slot());
         state_->set_voted_for(req.get_src());
-        ctx_->state_mgr_->save_state(*state_);
+        ASYNC_AWAIT(ctx_->state_mgr_->save_state(*state_));
     } else {
         p_in("decision: X (deny), term %" PRIu64, resp->get_term());
     }
 
-    return resp;
+    ASYNC_RETURN(resp);
 }
 
-void raft_server::handle_vote_resp(resp_msg& resp) {
+AsyncTask<void> raft_server::handle_vote_resp(resp_msg& resp) {
     if (election_completed_) {
         p_in("Election completed, will ignore the voting result from this server");
-        return;
+        ASYNC_RETURN_VOID;
     }
 
     if (resp.get_term() != state_->get_term()) {
@@ -398,7 +399,7 @@ void raft_server::handle_vote_resp(resp_msg& resp) {
         p_in("[VOTE RESP] from peer %d, my role %s, "
              "but different resp term %" PRIu64 ". ignore it.",
              resp.get_src(), srv_role_to_string(role_).c_str(), resp.get_term());
-        return;
+        ASYNC_RETURN_VOID;
     }
     votes_responded_ += 1;
 
@@ -423,9 +424,10 @@ void raft_server::handle_vote_resp(resp_msg& resp) {
     if (votes_granted_ >= election_quorum_size) {
         p_in("Server is elected as leader for term %" PRIu64, state_->get_term());
         election_completed_ = true;
-        become_leader();
+        ASYNC_AWAIT(become_leader());
         p_in("  === LEADER (term %" PRIu64 ") ===\n", state_->get_term());
     }
+    ASYNC_RETURN_VOID;
 }
 
 ptr<resp_msg> raft_server::handle_prevote_req(req_msg& req) {
@@ -478,7 +480,7 @@ ptr<resp_msg> raft_server::handle_prevote_req(req_msg& req) {
     return resp;
 }
 
-void raft_server::handle_prevote_resp(resp_msg& resp) {
+AsyncTask<void> raft_server::handle_prevote_resp(resp_msg& resp) {
     if (resp.get_term() != pre_vote_.term_) {
         // Vote response for other term. Should ignore it.
         p_in("[PRE-VOTE RESP] from peer %d, my role %s, "
@@ -486,7 +488,7 @@ void raft_server::handle_prevote_resp(resp_msg& resp) {
              "ignore it.",
              resp.get_src(), srv_role_to_string(role_).c_str(),
              resp.get_term(), pre_vote_.term_);
-        return;
+        ASYNC_RETURN_VOID;
     }
 
     if (resp.get_accepted()) {
@@ -523,11 +525,11 @@ void raft_server::handle_prevote_resp(resp_msg& resp) {
             p_in("[PRE-VOTE DONE] initiate actual vote");
 
             // Immediately initiate actual vote.
-            initiate_vote();
+            ASYNC_AWAIT(initiate_vote());
 
             // restart the election timer if this is not yet a leader
             if (role_ != srv_role::leader) {
-                restart_election_timer();
+                ASYNC_AWAIT(restart_election_timer());
             }
 
         } else {
@@ -556,6 +558,7 @@ void raft_server::handle_prevote_resp(resp_msg& resp) {
         (void)rc;
         steps_to_down_ = 2;
     }
+    ASYNC_RETURN_VOID;
 }
 
 } // namespace nuraft;

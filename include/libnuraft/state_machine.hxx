@@ -22,12 +22,11 @@ limitations under the License.
 #define _STATE_MACHINE_HXX_
 
 #include "async.hxx"
+#include "async_compat.hxx"
 #include "basic_types.hxx"
 #include "buffer.hxx"
 #include "pp_util.hxx"
 #include "ptr.hxx"
-
-#include <folly/coro/Task.h>
 
 #include <unordered_map>
 #include <vector>
@@ -62,17 +61,17 @@ public:
      * @param data Payload of the Raft log.
      * @return Result value of state machine.
      */
-    virtual folly::coro::Task<ptr<buffer>> commit(const ulong log_idx,
+    virtual AsyncTask<ptr<buffer>> commit(const ulong log_idx,
                                                   buffer& data) {
-        co_return nullptr;
+        ASYNC_RETURN(nullptr);
     }
 
     /**
      * Extended version of `commit`, for users that want to keep the data without any extra memory copy. Returns a
      * coroutine; default delegates to `commit`.
      */
-    virtual folly::coro::Task<ptr<buffer>> commit_ext(const ext_op_params& params) {
-        co_return co_await commit(params.log_idx, *params.data);
+    virtual AsyncTask<ptr<buffer>> commit_ext(const ext_op_params& params) {
+        ASYNC_RETURN(ASYNC_AWAIT(commit(params.log_idx, *params.data)));
     }
 
     /**
@@ -82,9 +81,9 @@ public:
      * bulk-data part to storage without coalescing) should override this method. Default impl coalesces and
      * delegates to commit_ext.
      */
-    virtual folly::coro::Task<ptr<buffer>>
+    virtual AsyncTask<ptr<buffer>>
     commit_ext_chained(ulong log_idx, std::vector< ptr<buffer> > const& bufs) {
-        if (bufs.empty()) { co_return nullptr; }
+        if (bufs.empty()) { ASYNC_RETURN(nullptr); }
         ptr<buffer> coalesced;
         if (bufs.size() == 1) {
             coalesced = bufs[0];
@@ -98,25 +97,27 @@ public:
         }
         if (coalesced) { coalesced->pos(0); }
         ext_op_params p(log_idx, coalesced);
-        co_return co_await commit_ext(p);
+        ASYNC_RETURN(ASYNC_AWAIT(commit_ext(p)));
     }
 
     /**
      * (Optional)
-     * Handler on the commit of a configuration change. Stays synchronous (called from commit_loop via co_run_sync
-     * onto the sidecar sync_executor).
+     * Handler on the commit of a configuration change. Coroutine — awaited by commit_loop; implementations may
+     * do IO (e.g. persist derived config state) or resolve immediately with `co_return`.
      *
      * @param log_idx Raft log number of the configuration change.
      * @param new_conf New cluster configuration.
      */
-    virtual void commit_config(const ulong log_idx, ptr<cluster_config>& new_conf) { }
+    virtual AsyncTask<void> commit_config(const ulong log_idx, ptr<cluster_config>& new_conf) {
+        ASYNC_RETURN_VOID;
+    }
 
     /**
      * Pre-commit the given Raft log.
      *
      * Pre-commit is called after appending Raft log, before getting acks from quorum nodes. Users can ignore this
      * function if not needed. Stays synchronous: it runs on the same thread that drives handle_append_entries (now
-     * Task<>) or handle_cli_req (sync); user implementations must be fast and non-blocking.
+     * AsyncTask<>) or handle_cli_req (sync); user implementations must be fast and non-blocking.
      *
      * Same as `commit()`, memory buffer is owned by caller.
      *
@@ -124,15 +125,18 @@ public:
      * @param data Payload of the Raft log.
      * @return Result value of state machine.
      */
-    virtual ptr<buffer> pre_commit(const ulong log_idx,
-                                   buffer& data) { return nullptr; }
+    virtual AsyncTask<ptr<buffer>> pre_commit(const ulong log_idx,
+                                              buffer& data) {
+        ASYNC_RETURN(nullptr);
+    }
 
     /**
      * (Optional)
      * Extended version of `pre_commit`, for users that want to keep the data without any extra memory copy.
      */
-    virtual ptr<buffer> pre_commit_ext(const ext_op_params& params)
-    {   return pre_commit(params.log_idx, *params.data);  }
+    virtual AsyncTask<ptr<buffer>> pre_commit_ext(const ext_op_params& params) {
+        ASYNC_RETURN(ASYNC_AWAIT(pre_commit(params.log_idx, *params.data)));
+    }
 
     /**
      * Rollback the state machine to given Raft log number.
@@ -146,8 +150,10 @@ public:
      * @param log_idx Raft log number to commit.
      * @param data Payload of the Raft log.
      */
-    virtual void rollback(const ulong log_idx,
-                          buffer& data) {}
+    virtual AsyncTask<void> rollback(const ulong log_idx,
+                                     buffer& data) {
+        ASYNC_RETURN_VOID;
+    }
 
     /**
      * (Optional)
@@ -159,15 +165,19 @@ public:
      * @param log_idx Raft log number of the configuration change.
      * @param conf The cluster configuration to be rolled back.
      */
-    virtual void rollback_config(const ulong log_idx, ptr<cluster_config>& conf) { }
+    virtual AsyncTask<void> rollback_config(const ulong log_idx, ptr<cluster_config>& conf) {
+        ASYNC_RETURN_VOID;
+    }
 
     /**
      * (Optional)
      * Extended version of `rollback`, for users want to keep
      * the data without any extra memory copy.
      */
-    virtual void rollback_ext(const ext_op_params& params)
-    {   rollback(params.log_idx, *params.data);  }
+    virtual AsyncTask<void> rollback_ext(const ext_op_params& params) {
+        ASYNC_AWAIT(rollback(params.log_idx, *params.data));
+        ASYNC_RETURN_VOID;
+    }
 
     /**
      * (Optional)
@@ -202,9 +212,11 @@ public:
      * @param offset Byte offset of given chunk.
      * @param data Payload of given chunk.
      */
-    virtual void save_snapshot_data(snapshot& s,
-                                    const ulong offset,
-                                    buffer& data) {}
+    virtual AsyncTask<void> save_snapshot_data(snapshot& s,
+                                               const ulong offset,
+                                               buffer& data) {
+        ASYNC_RETURN_VOID;
+    }
 
     /**
      * Save the given snapshot object to local snapshot.
@@ -229,11 +241,13 @@ public:
      * @param is_first_obj `true` if this is the first object.
      * @param is_last_obj `true` if this is the last object.
      */
-    virtual void save_logical_snp_obj(snapshot& s,
-                                      ulong& obj_id,
-                                      buffer& data,
-                                      bool is_first_obj,
-                                      bool is_last_obj) {}
+    virtual AsyncTask<void> save_logical_snp_obj(snapshot& s,
+                                                          ulong& obj_id,
+                                                          buffer& data,
+                                                          bool is_first_obj,
+                                                          bool is_last_obj) {
+        ASYNC_RETURN_VOID;
+    }
 
     /**
      * Apply received snapshot to state machine.
@@ -241,7 +255,7 @@ public:
      * @param s Snapshot instance to apply.
      * @returm `true` on success.
      */
-    virtual bool apply_snapshot(snapshot& s) = 0;
+    virtual AsyncTask<bool> apply_snapshot(snapshot& s) = 0;
 
     /**
      * (Deprecated)
@@ -254,9 +268,11 @@ public:
      * @return Amount of bytes read.
      *         0 if failed.
      */
-    virtual int read_snapshot_data(snapshot& s,
-                                   const ulong offset,
-                                   buffer& data) { return 0; }
+    virtual AsyncTask<int> read_snapshot_data(snapshot& s,
+                                              const ulong offset,
+                                              buffer& data) {
+        ASYNC_RETURN(0);
+    }
 
     /**
      * Read the given snapshot object.
@@ -279,14 +295,14 @@ public:
      * @param[out] is_last_obj Set `true` if this is the last object.
      * @return Negative number if failed.
      */
-    virtual int read_logical_snp_obj(snapshot& s,
-                                     void*& user_snp_ctx,
-                                     ulong obj_id,
-                                     ptr<buffer>& data_out,
-                                     bool& is_last_obj) {
+    virtual AsyncTask<int> read_logical_snp_obj(snapshot& s,
+                                                         void*& user_snp_ctx,
+                                                         ulong obj_id,
+                                                         ptr<buffer>& data_out,
+                                                         bool& is_last_obj) {
         data_out = buffer::alloc(4); // A dummy buffer.
         is_last_obj = true;
-        return 0;
+        ASYNC_RETURN(0);
     }
 
     /**
@@ -322,14 +338,11 @@ public:
     virtual ulong last_commit_index() = 0;
 
     /**
-     * Create a snapshot corresponding to the given info.
+     * Create a snapshot corresponding to the given info. Coroutine — resolves to `true` on success.
      *
      * @param s Snapshot info to create.
-     * @param when_done Callback function that will be called after
-     *                  snapshot creation is done.
      */
-    virtual void create_snapshot(snapshot& s,
-                                 async_result<bool>::handler_type& when_done) = 0;
+    virtual AsyncTask<bool> create_snapshot(snapshot& s) = 0;
 
     /**
      * Decide to create snapshot or not.

@@ -51,8 +51,7 @@ const int raft_server::default_snapshot_sync_block_size = 4 * 1024;
 raft_server::limits raft_server::raft_limits_;
 
 raft_server::raft_server(context* ctx, const init_options& opt)
-    : bg_append_ea_(nullptr)
-    , initialized_(false)
+    : initialized_(false)
     , leader_(-1)
     , id_(ctx->state_mgr_->server_id())
     , target_priority_(srv_config::INIT_PRIORITY)
@@ -278,11 +277,19 @@ raft_server::raft_server(context* ctx, const init_options& opt)
     p_in("%s", peer_info_msg.str().c_str());
 
     if (opt.start_server_in_constructor_) {
-        start_server(opt.skip_initial_election_timeout_);
+        // Ctor can't co_await; schedule start_server on main_executor_ so callers who set
+        // start_server_in_constructor_ still get the legacy inline-start semantics.  Callers that need to
+        // co_await start completion should leave start_server_in_constructor_=false (the default) and
+        // co_await start_server() explicitly.
+        folly::coro::co_invoke(
+            [this, skip = opt.skip_initial_election_timeout_]() -> AsyncTask<void> {
+                ASYNC_AWAIT(start_server(skip));
+            }
+        ).scheduleOn(main_executor_).start();
     }
 }
 
-void raft_server::start_server(bool skip_initial_election_timeout)
+AsyncTask<void> raft_server::start_server(bool skip_initial_election_timeout)
 {
     ptr<raft_params> params = ctx_->get_params();
     sm_commit_notifier_target_idx_ = 0;
@@ -302,8 +309,8 @@ void raft_server::start_server(bool skip_initial_election_timeout)
     // Lifetime is instead handled by the destructor — stopping_=true + commit_baton_.post() + spin on
     // commit_bg_stopped_ guarantees the coroutine has returned before raft_server is torn down.
     commit_loop_future_ = folly::coro::co_invoke(
-        [this]() -> folly::coro::Task<void> {
-            co_await commit_loop();
+        [this]() -> AsyncTask<void> {
+            ASYNC_AWAIT(commit_loop());
         }
     ).scheduleOn(main_executor_).start();
 
@@ -314,9 +321,12 @@ void raft_server::start_server(bool skip_initial_election_timeout)
         mgr->init_raft_server(this);
 
     } else {
-        p_in("global manager does not exist; using local thread for append");
-        bg_append_ea_ = new EventAwaiter();
-        bg_append_thread_ = std::thread(std::bind(&raft_server::append_entries_in_bg, this));
+        p_in("global manager does not exist; using per-server coroutine on main_executor_ for append");
+        append_bg_future_ = folly::coro::co_invoke(
+            [this]() -> AsyncTask<void> {
+                ASYNC_AWAIT(append_entries_in_bg());
+            }
+        ).scheduleOn(main_executor_).start();
     }
 
     if (skip_initial_election_timeout) {
@@ -329,7 +339,7 @@ void raft_server::start_server(bool skip_initial_election_timeout)
         // Make this status persistent, so as to make it not
         // trigger any election even after process restart.
         state_->allow_election_timer(false);
-        ctx_->state_mgr_->save_state(*state_);
+        ASYNC_AWAIT(ctx_->state_mgr_->save_state(*state_));
 
     } else if (!state_->is_election_timer_allowed()) {
         p_in("skip initialization of election timer by previously saved state, "
@@ -342,13 +352,14 @@ void raft_server::start_server(bool skip_initial_election_timeout)
              params->election_timeout_upper_bound_);
         std::this_thread::sleep_for( std::chrono::milliseconds
                                      (params->rpc_failure_backoff_) );
-        restart_election_timer();
+        ASYNC_AWAIT(restart_election_timer());
     }
     priority_change_timer_.reset();
     vote_init_timer_.set_duration_ms(params->grace_period_of_lagging_state_machine_);
     vote_init_timer_.reset();
     self_mark_down_ = excluded_from_the_quorum_ = stopping_ = false;
     p_db("server %d started", id_);
+    ASYNC_RETURN_VOID;
 }
 
 raft_server::~raft_server() {
@@ -359,12 +370,12 @@ raft_server::~raft_server() {
     recur_lock(lock_);
     stopping_ = true;
     commit_baton_.post();
+    bg_append_baton_.post();
     std::unique_lock<std::mutex> lock(ready_to_stop_cv_lock_);
     ready_to_stop_cv_.wait_for( lock,
                                 std::chrono::milliseconds(10),
                                 [this](){ return commit_bg_stopped_.load(); } );
     cancel_schedulers();
-    delete bg_append_ea_;
     delete ea_sm_commit_exec_in_progress_;
     delete ea_follower_log_append_;
 }
@@ -560,18 +571,17 @@ void raft_server::shutdown() {
         reset_srv_to_leave();
     }
 
-    // No bg_commit_thread_ to join — commit_loop is a coroutine on main_executor_; its termination was awaited via
-    // commit_bg_stopped_ above.
+    // commit_loop and append_entries_in_bg both coroutines on main_executor_; their termination is awaited via
+    // commit_bg_stopped_ / append_bg_stopped_ signals plus the SemiFutures captured at start_server.
 
-    while (bg_append_ea_ && !append_bg_stopped_) {
-        bg_append_ea_->invoke();
+    while (!append_bg_stopped_) {
+        bg_append_baton_.post();
         std::this_thread::yield();
     }
+    p_in("sent stop signal to background append coroutine.");
 
-    p_in("sent stop signal to background append thread.");
-
-    if (bg_append_thread_.joinable()) {
-        bg_append_thread_.join();
+    if (append_bg_future_.valid()) {
+        std::move(append_bg_future_).get();
     }
 
     {

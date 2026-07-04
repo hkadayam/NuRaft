@@ -39,7 +39,7 @@ limitations under the License.
 
 namespace nuraft {
 
-void raft_server::commit(ulong target_idx) {
+AsyncTask<void> raft_server::commit(ulong target_idx) {
     bool track_peers_sm_commit_idx = ctx_->get_params()->track_peers_sm_commit_idx_;
     if (target_idx > quick_commit_index_) {
         p_db("trigger commit upto %" PRIu64 ", current quick commit index %" PRIu64,
@@ -60,7 +60,7 @@ void raft_server::commit(ulong target_idx) {
                     // upto the target index. No need to send AE.
                     continue;
                 }
-                if (!request_append_entries(pp)) {
+                if (!ASYNC_AWAIT(request_append_entries(pp))) {
                     pp->set_pending_commit();
                 }
             }
@@ -99,9 +99,10 @@ void raft_server::commit(ulong target_idx) {
             }
         }
     }
+    ASYNC_RETURN_VOID;
 }
 
-folly::coro::Task<void> raft_server::commit_loop() {
+AsyncTask<void> raft_server::commit_loop() {
     // Replaces the legacy bg_commit_thread_ pthread.  Single coroutine per raft_server, scheduled on
     // main_executor_ at server start.  Wake-up signal: commit_baton_ (replaces commit_cv_/commit_cv_lock_).
     //
@@ -121,7 +122,7 @@ folly::coro::Task<void> raft_server::commit_loop() {
                         ready_to_stop_cv_.notify_all();
                     }
                     commit_bg_stopped_ = true;
-                    co_return;
+                    ASYNC_RETURN_VOID;
                 }
                 // Don't enter commit_in_bg_exec unless there's work: commit index has advanced past the state-
                 // machine commit AND the log actually has an entry beyond sm_commit_index_.  Either condition
@@ -136,16 +137,16 @@ folly::coro::Task<void> raft_server::commit_loop() {
                     (sm_commit_notifier_target_idx_ == sm_commit_notifier_notified_idx_);
                 if (!(nothing_to_commit && notifier_idle)) break;
                 p_tr("commit_baton_ wait");
-                co_await commit_baton_;
+                ASYNC_AWAIT(commit_baton_.wait());
                 commit_baton_.reset();
                 p_tr("commit_baton_ wake");
             }
 
-            co_await commit_in_bg_exec();
+            ASYNC_AWAIT(commit_in_bg_exec());
 
             if (sm_commit_notifier_target_idx_ > sm_commit_notifier_notified_idx_) {
                 uint64_t target_idx = sm_commit_notifier_target_idx_;
-                scan_sm_commit_and_notify(target_idx);
+                ASYNC_AWAIT(scan_sm_commit_and_notify(target_idx));
             }
 
         } catch (std::exception& err) {
@@ -161,7 +162,7 @@ folly::coro::Task<void> raft_server::commit_loop() {
     }
 }
 
-folly::coro::Task<bool> raft_server::commit_in_bg_exec(size_t timeout_ms) {
+AsyncTask<bool> raft_server::commit_in_bg_exec(size_t timeout_ms) {
     // commit_lock_ used to gate against global-mgr workers racing with the bg_commit_thread_ loop. With the
     // commit_loop coroutine there is exactly one driver per raft_server, so the try_lock guard is no longer
     // necessary. The legacy `commit_lock_` member is kept in place for ABI stability but is not taken here.
@@ -222,7 +223,7 @@ folly::coro::Task<bool> raft_server::commit_in_bg_exec(size_t timeout_ms) {
              quick_commit_index_.load(),
              index_to_commit);
 
-        ptr<log_entry> le = log_store_->entry_at(index_to_commit);
+        ptr<log_entry> le = ASYNC_AWAIT(log_store_->entry_at(index_to_commit));
         if (!le) {
             // LCOV_EXCL_START
             p_ft("failed to get log entry with idx %" PRIu64 "", index_to_commit);
@@ -242,16 +243,15 @@ folly::coro::Task<bool> raft_server::commit_in_bg_exec(size_t timeout_ms) {
         }
 
         if (le->get_val_type() == log_val_type::app_log) {
-            co_await commit_app_log(index_to_commit, le, need_to_handle_commit_elem);
+            ASYNC_AWAIT(commit_app_log(index_to_commit, le, need_to_handle_commit_elem));
 
         } else if (le->get_val_type() == log_val_type::conf) {
-            // commit_conf stays sync; plan §11 deferred (sync state_machine hop via co_run_sync).
-            commit_conf(index_to_commit, le);
+            ASYNC_AWAIT(commit_conf(index_to_commit, le));
         }
 
         ulong exp_idx = index_to_commit - 1;
         if (sm_commit_index_.compare_exchange_strong(exp_idx, index_to_commit)) {
-            snapshot_and_compact(sm_commit_index_);
+            ASYNC_AWAIT(snapshot_and_compact(sm_commit_index_));
 
             cb_func::Param param(id_, leader_);
             // Copy to other local variable to be safe.
@@ -326,10 +326,10 @@ folly::coro::Task<bool> raft_server::commit_in_bg_exec(size_t timeout_ms) {
         }
     }
 
-    co_return finished_in_time;
+    ASYNC_RETURN(finished_in_time);
 }
 
-folly::coro::Task<void>
+AsyncTask<void>
 raft_server::commit_app_log(ulong idx_to_commit,
                             ptr<log_entry>& le,
                             bool need_to_handle_commit_elem) {
@@ -344,7 +344,7 @@ raft_server::commit_app_log(ulong idx_to_commit,
         ctx_->state_mgr_->system_exit(raft_err::N23_precommit_order_inversion);
         _sys_exit(-1);
     }
-    ret_value = co_await state_machine_->commit_ext_chained(sm_idx, le->bufs());
+    ret_value = ASYNC_AWAIT(state_machine_->commit_ext_chained(sm_idx, le->bufs()));
     if (ret_value) ret_value->pos(0);
 
     auto params = ctx_->get_params();
@@ -450,7 +450,7 @@ raft_server::commit_app_log(ulong idx_to_commit,
     }
 }
 
-void raft_server::commit_conf(ulong idx_to_commit, ptr<log_entry>& le) {
+AsyncTask<void> raft_server::commit_conf(ulong idx_to_commit, ptr<log_entry>& le) {
     recur_lock(lock_);
     le->get_buf().pos(0);
     ptr<cluster_config> new_conf = cluster_config::deserialize(le->get_buf());
@@ -463,8 +463,8 @@ void raft_server::commit_conf(ulong idx_to_commit, ptr<log_entry>& le) {
     config_changing_ = false;
     if (cur_conf->get_log_idx() < new_conf->get_log_idx()) {
         // WARNING: Should not overwrite newer config with older one.
-        ctx_->state_mgr_->save_config(*new_conf);
-        reconfigure(new_conf);
+        ASYNC_AWAIT(ctx_->state_mgr_->save_config(*new_conf));
+        ASYNC_AWAIT(reconfigure(new_conf));
     } else {
         p_in("skipped config %" PRIu64 ", latest config %" PRIu64 "",
              new_conf->get_log_idx(),
@@ -476,7 +476,8 @@ void raft_server::commit_conf(ulong idx_to_commit, ptr<log_entry>& le) {
     param.ctx = &log_idx;
     ctx_->cb_func_.call(cb_func::NewConfig, &param);
 
-    state_machine_->commit_config(idx_to_commit, new_conf);
+    ASYNC_AWAIT(state_machine_->commit_config(idx_to_commit, new_conf));
+    ASYNC_RETURN_VOID;
 
     // Modified by Jung-Sang Ahn, May 18 2018:
     //   This causes an endless catch-up issue when we add a new node,
@@ -491,10 +492,10 @@ void raft_server::commit_conf(ulong idx_to_commit, ptr<log_entry>& le) {
     // }
 }
 
-void raft_server::scan_sm_commit_and_notify(uint64_t idx_upto) {
+AsyncTask<void> raft_server::scan_sm_commit_and_notify(uint64_t idx_upto) {
     auto params = ctx_->get_params();
     if (params->track_peers_sm_commit_idx_ == false) {
-        return;
+        ASYNC_RETURN_VOID;
     }
 
     p_tr("sm commit notifier scan start, upto %" PRIu64, idx_upto);
@@ -549,6 +550,7 @@ void raft_server::scan_sm_commit_and_notify(uint64_t idx_upto) {
     sm_commit_notifier_notified_idx_ = idx_upto;
     p_tr("sm commit notifier scan done, notified index %" PRIu64,
          sm_commit_notifier_notified_idx_.load());
+    ASYNC_RETURN_VOID;
 }
 
 uint64_t raft_server::find_sm_commit_idx_to_notify() {
@@ -608,42 +610,39 @@ bool raft_server::reset_sm_commit_notifier_target_idx(uint64_t expected) {
     return true;
 }
 
-bool raft_server::apply_config_log_entry(ptr<log_entry>& le,
-                                         ptr<state_mgr>& s_mgr,
-                                         std::string& err_msg) {
+AsyncTask<bool> raft_server::apply_config_log_entry(ptr<log_entry>& le,
+                                                     ptr<state_mgr>& s_mgr,
+                                                     std::string& err_msg) {
     if (!le.get() || !s_mgr.get()) {
         err_msg = "Invalid arguments";
-        return false;
+        ASYNC_RETURN(false);
     }
     if (le->get_val_type() != log_val_type::conf) {
         err_msg = "Invalid log type: " + std::to_string(le->get_val_type());
-        return false;
+        ASYNC_RETURN(false);
     }
     if (le->is_buf_null()) {
         err_msg = "Context is empty";
-        return false;
+        ASYNC_RETURN(false);
     }
 
     buffer& buf = le->get_buf();
     buf.pos(0);
     ptr<cluster_config> new_conf = cluster_config::deserialize(buf);
-    s_mgr->save_config(*new_conf);
-    return true;
+    ASYNC_AWAIT(s_mgr->save_config(*new_conf));
+    ASYNC_RETURN(true);
 }
 
-ulong raft_server::create_snapshot(const create_snapshot_options& options) {
-    auto exec_internal = [&]() {
-        uint64_t committed_idx = sm_commit_index_;
-        p_in("manually create a snapshot on %" PRIu64 "", committed_idx);
-        return snapshot_and_compact(committed_idx, true) ? committed_idx : 0;
-    };
-
+AsyncTask<ulong> raft_server::create_snapshot(const create_snapshot_options& options) {
+    uint64_t committed_idx = sm_commit_index_;
+    p_in("manually create a snapshot on %" PRIu64 "", committed_idx);
     if (options.serialize_commit_) {
         auto_lock(commit_lock_);
-        return exec_internal();
-    } else {
-        return exec_internal();
+        ulong result = ASYNC_AWAIT(snapshot_and_compact(committed_idx, true)) ? committed_idx : 0;
+        ASYNC_RETURN(result);
     }
+    ulong result = ASYNC_AWAIT(snapshot_and_compact(committed_idx, true)) ? committed_idx : 0;
+    ASYNC_RETURN(result);
 }
 
 ptr<cmd_result<uint64_t>> raft_server::schedule_snapshot_creation() {
@@ -663,7 +662,7 @@ ulong raft_server::get_last_snapshot_idx() const {
     return last_snapshot_ ? last_snapshot_->get_last_log_idx() : 0;
 }
 
-bool raft_server::snapshot_and_compact(ulong committed_idx, bool forced_creation) {
+AsyncTask<bool> raft_server::snapshot_and_compact(ulong committed_idx, bool forced_creation) {
     ptr<raft_params> params = ctx_->get_params();
 
     // get the latest configuration info
@@ -671,7 +670,7 @@ bool raft_server::snapshot_and_compact(ulong committed_idx, bool forced_creation
     if (conf->get_prev_log_idx() >= log_store_->next_slot()) {
         // The latest config and previous config is not in log_store,
         // so skip the snapshot creation.
-        return false;
+        ASYNC_RETURN(false);
     }
 
     auto snapshot_distance = (ulong)params->snapshot_distance_;
@@ -687,12 +686,12 @@ bool raft_server::snapshot_and_compact(ulong committed_idx, bool forced_creation
         if (params->snapshot_distance_ == 0
             || (committed_idx - log_store_->start_index() + 1) < snapshot_distance) {
             // snapshot is disabled or the log store is not long enough
-            return false;
+            ASYNC_RETURN(false);
         }
 
         if (!state_machine_->chk_create_snapshot()) {
             // User-defined state machine doesn't want to create a snapshot.
-            return false;
+            ASYNC_RETURN(false);
         }
     }
 
@@ -706,7 +705,7 @@ bool raft_server::snapshot_and_compact(ulong committed_idx, bool forced_creation
         if (rc != CbReturnCode::Ok) {
             p_wn("creating a snapshot %" PRIu64 " is rejected by user callback",
                  committed_idx);
-            return false;
+            ASYNC_RETURN(false);
         }
 
         auto can_create_snapshot = [&](const ptr<snapshot>& local_snapshot) {
@@ -729,7 +728,7 @@ bool raft_server::snapshot_and_compact(ulong committed_idx, bool forced_creation
             //   sure this is the only thread creating snapshot
             if (!can_create_snapshot(local_snp)) {
                 snp_in_progress_ = false;
-                return false;
+                ASYNC_RETURN(false);
             }
 
             snapshot_in_action = true;
@@ -749,7 +748,7 @@ bool raft_server::snapshot_and_compact(ulong committed_idx, bool forced_creation
                      committed_idx,
                      local_snp->get_last_log_idx());
                 snp_in_progress_ = false;
-                return false;
+                ASYNC_RETURN(false);
             }
 
             ptr<cmd_result<uint64_t>> manual_creation_cb = nullptr;
@@ -762,7 +761,7 @@ bool raft_server::snapshot_and_compact(ulong committed_idx, bool forced_creation
 
             while (conf->get_log_idx() > committed_idx
                    && conf->get_prev_log_idx() >= log_store_->start_index()) {
-                ptr<log_entry> conf_log(log_store_->entry_at(conf->get_prev_log_idx()));
+                ptr<log_entry> conf_log(ASYNC_AWAIT(log_store_->entry_at(conf->get_prev_log_idx())));
                 conf = cluster_config::deserialize(conf_log->get_buf());
             }
 
@@ -775,7 +774,7 @@ bool raft_server::snapshot_and_compact(ulong committed_idx, bool forced_creation
                          "this is a system error, exiting");
                     ctx_->state_mgr_->system_exit(raft_err::N6_no_snapshot_found);
                     _sys_exit(-1);
-                    return false;
+                    ASYNC_RETURN(false);
                     // LCOV_EXCL_STOP
                 }
                 conf = local_snp->get_last_config();
@@ -797,22 +796,16 @@ bool raft_server::snapshot_and_compact(ulong committed_idx, bool forced_creation
                 // return;
             }
 
-            ulong log_term_to_compact = log_store_->term_at(committed_idx);
+            ulong log_term_to_compact = ASYNC_AWAIT(log_store_->term_at(committed_idx));
             ptr<snapshot> new_snapshot(
                 cs_new<snapshot>(committed_idx, log_term_to_compact, conf));
             p_in("create snapshot idx %" PRIu64 " log_term %" PRIu64,
                  committed_idx,
                  log_term_to_compact);
-            cmd_result<bool>::handler_type handler =
-                (cmd_result<bool>::handler_type)std::bind(
-                    &raft_server::on_snapshot_completed,
-                    this,
-                    new_snapshot,
-                    manual_creation_cb,
-                    std::placeholders::_1,
-                    std::placeholders::_2);
             timer_helper tt;
-            state_machine_->create_snapshot(*new_snapshot, handler);
+            bool result = ASYNC_AWAIT(state_machine_->create_snapshot(*new_snapshot));
+            ptr<std::exception> err_ptr = nullptr;
+            on_snapshot_completed(new_snapshot, manual_creation_cb, result, err_ptr);
             p_in("create snapshot idx %" PRIu64 " log_term %" PRIu64 " done: %" PRIu64
                  " us elapsed",
                  committed_idx,
@@ -820,9 +813,9 @@ bool raft_server::snapshot_and_compact(ulong committed_idx, bool forced_creation
                  tt.get_us());
 
             snapshot_in_action = false;
-            return true;
+            ASYNC_RETURN(true);
         }
-        return false;
+        ASYNC_RETURN(false);
 
     } catch (std::exception& e) {
         p_er("failed to compact logs at index %" PRIu64 " due to errors %s",
@@ -832,7 +825,7 @@ bool raft_server::snapshot_and_compact(ulong committed_idx, bool forced_creation
             bool val = true;
             snp_in_progress_.compare_exchange_strong(val, false);
         }
-        return false;
+        ASYNC_RETURN(false);
     }
 }
 
@@ -899,7 +892,7 @@ void raft_server::on_log_compacted(ulong log_idx, bool result, ptr<std::exceptio
     // Place holder. Just move forward.
 }
 
-void raft_server::reconfigure(const ptr<cluster_config>& new_config) {
+AsyncTask<void> raft_server::reconfigure(const ptr<cluster_config>& new_config) {
     ptr<cluster_config> cur_config = get_config();
     p_in("new config log idx %" PRIu64 ", prev log idx %" PRIu64 ", "
          "cur config log idx %" PRIu64 ", prev log idx %" PRIu64,
@@ -947,8 +940,8 @@ void raft_server::reconfigure(const ptr<cluster_config>& new_config) {
                 p_in("now this node is the part of cluster, "
                      "catch-up process is done, clearing the flag");
                 state_->set_catching_up(false);
-                ctx_->state_mgr_->save_state(*state_);
-                restart_election_timer();
+                ASYNC_AWAIT(ctx_->state_mgr_->save_state(*state_));
+                ASYNC_AWAIT(restart_election_timer());
             }
         }
     }
@@ -1133,6 +1126,7 @@ void raft_server::reconfigure(const ptr<cluster_config>& new_config) {
          state_->get_term());
 
     update_target_priority();
+    ASYNC_RETURN_VOID;
 }
 
 void raft_server::remove_peer_from_peers(const ptr<peer>& pp) {

@@ -24,6 +24,10 @@ limitations under the License.
 #include "raft_server.hxx"
 #include "tracer.hxx"
 
+#ifdef NURAFT_ASYNC_MODE
+#include <folly/coro/BlockingWait.h>
+#endif
+
 #include <memory>
 
 namespace nuraft {
@@ -389,7 +393,13 @@ void nuraft_global_mgr::append_worker_loop(ptr<worker_handle> handle) {
 
         p_tr("executed append_entries by global worker, queue length %zu",
              queue_length);
+#ifdef NURAFT_ASYNC_MODE
+        // append_worker_loop runs on its own dedicated std::thread — legit place to drive an AsyncTask
+        // via blockingWait since it never touches a reactor.
+        folly::coro::blockingWait(target->append_entries_in_bg_exec());
+#else
         target->append_entries_in_bg_exec();
+#endif
     }
 }
 

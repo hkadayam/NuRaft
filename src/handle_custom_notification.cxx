@@ -138,7 +138,7 @@ ptr<buffer> force_vote_msg::serialize() const {
 
 // --- handlers ---
 
-ptr<resp_msg> raft_server::handle_custom_notification_req(req_msg& req) {
+AsyncTask<ptr<resp_msg>> raft_server::handle_custom_notification_req(req_msg& req) {
     ptr<resp_msg> resp = cs_new<resp_msg>( state_->get_term(),
                                            msg_type::custom_notification_response,
                                            id_,
@@ -149,41 +149,41 @@ ptr<resp_msg> raft_server::handle_custom_notification_req(req_msg& req) {
     std::vector< ptr<log_entry> >& log_entries = req.log_entries();
     if (!log_entries.size()) {
         // Empty message, just return.
-        return resp;
+        ASYNC_RETURN(resp);
     }
 
     ptr<log_entry> msg_le = log_entries[0];
     ptr<buffer> buf = msg_le->get_buf_ptr();
-    if (!buf) return resp;
+    if (!buf) ASYNC_RETURN(resp);
 
     ptr<custom_notification_msg> msg = custom_notification_msg::deserialize(*buf);
 
     switch (msg->type_) {
     case custom_notification_msg::out_of_log_range_warning: {
-        return handle_out_of_log_msg(req, msg, resp);
+        ASYNC_RETURN(ASYNC_AWAIT(handle_out_of_log_msg(req, msg, resp)));
     }
     case custom_notification_msg::leadership_takeover: {
-        return handle_leadership_takeover(req, msg, resp);
+        ASYNC_RETURN(ASYNC_AWAIT(handle_leadership_takeover(req, msg, resp)));
     }
     case custom_notification_msg::request_resignation: {
-        return handle_resignation_request(req, msg, resp);
+        ASYNC_RETURN(ASYNC_AWAIT(handle_resignation_request(req, msg, resp)));
     }
     default:
         break;
     }
 
-    return resp;
+    ASYNC_RETURN(resp);
 }
 
-ptr<resp_msg> raft_server::handle_out_of_log_msg(req_msg& req,
-                                                 ptr<custom_notification_msg> msg,
-                                                 ptr<resp_msg> resp)
+AsyncTask<ptr<resp_msg>> raft_server::handle_out_of_log_msg(req_msg& req,
+                                                             ptr<custom_notification_msg> msg,
+                                                             ptr<resp_msg> resp)
 {
     static timer_helper msg_timer(5000000);
     int log_lv = msg_timer.timeout_and_reset() ? L_WARN : L_TRACE;
 
     // As it is a special form of heartbeat, need to update term.
-    update_term(req.get_term());
+    ASYNC_AWAIT(update_term(req.get_term()));
 
     out_of_log_range_ = true;
 
@@ -196,7 +196,7 @@ ptr<resp_msg> raft_server::handle_out_of_log_msg(req_msg& req,
     // Should restart election timer to avoid initiating false vote.
     if ( req.get_term() == state_->get_term() &&
          role_ == srv_role::follower ) {
-        restart_election_timer();
+        ASYNC_AWAIT(restart_election_timer());
     }
 
     cb_func::Param param(id_, leader_);
@@ -204,46 +204,46 @@ ptr<resp_msg> raft_server::handle_out_of_log_msg(req_msg& req,
     param.ctx = &args;
     ctx_->cb_func_.call(cb_func::OutOfLogRangeWarning, &param);
 
-    return resp;
+    ASYNC_RETURN(resp);
 }
 
-ptr<resp_msg> raft_server::handle_leadership_takeover
-                           ( req_msg& req,
-                             ptr<custom_notification_msg> msg,
-                             ptr<resp_msg> resp )
+AsyncTask<ptr<resp_msg>> raft_server::handle_leadership_takeover
+                                     ( req_msg& req,
+                                       ptr<custom_notification_msg> msg,
+                                       ptr<resp_msg> resp )
 {
     if (is_leader()) {
         p_er("got leadership takeover request from peer %d, "
              "I'm already a leader", req.get_src());
-        return resp;
+        ASYNC_RETURN(resp);
     }
     p_in("[LEADERSHIP TAKEOVER] got request");
 
     // Initiate force vote (ignoring priority).
-    initiate_vote(true);
+    ASYNC_AWAIT(initiate_vote(true));
 
     // restart the election timer if this is not yet a leader
     if (role_ != srv_role::leader) {
-        restart_election_timer();
+        ASYNC_AWAIT(restart_election_timer());
     }
 
-    return resp;
+    ASYNC_RETURN(resp);
 }
 
-ptr<resp_msg> raft_server::handle_resignation_request
-                           ( req_msg& req,
-                             ptr<custom_notification_msg> msg,
-                             ptr<resp_msg> resp )
+AsyncTask<ptr<resp_msg>> raft_server::handle_resignation_request
+                                     ( req_msg& req,
+                                       ptr<custom_notification_msg> msg,
+                                       ptr<resp_msg> resp )
 {
     if (!is_leader()) {
         p_er("got resignation request from peer %d, "
              "but I'm not a leader", req.get_src());
-        return resp;
+        ASYNC_RETURN(resp);
     }
     p_in("[RESIGNATION REQUEST] got request");
 
     yield_leadership(false, req.get_src());
-    return resp;
+    ASYNC_RETURN(resp);
 }
 
 void raft_server::handle_custom_notification_resp(resp_msg& resp) {
