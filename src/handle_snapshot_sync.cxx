@@ -166,6 +166,7 @@ AsyncTask<ptr<req_msg>> raft_server::create_sync_snapshot_req(ptr<peer>& pp,
                                           ( (pp == srv_to_join_)
                                             ? ex_resp_handler_
                                             : resp_handler_ ) );
+        snapshot_io_mgr::instance().invoke();
         succeeded_out = true;
         ASYNC_RETURN(nullptr);
     }
@@ -238,7 +239,7 @@ AsyncTask<ptr<req_msg>> raft_server::create_sync_snapshot_req(ptr<peer>& pp,
     ASYNC_RETURN(req);
 }
 
-AsyncTask<ptr<resp_msg>> raft_server::handle_install_snapshot_req(req_msg& req, std::unique_lock<std::recursive_mutex>& guard) {
+AsyncTask<ptr<resp_msg>> raft_server::handle_install_snapshot_req(req_msg& req, RecursiveCoroMutex::Guard& guard) {
     if (req.get_term() == state_->get_term() && !state_->is_catching_up()) {
         if (role_ == srv_role::candidate) {
             ASYNC_AWAIT(become_follower());
@@ -463,7 +464,7 @@ AsyncTask<void> raft_server::handle_install_snapshot_resp_new_member(resp_msg& r
     ASYNC_RETURN_VOID;
 }
 
-AsyncTask<bool> raft_server::handle_snapshot_sync_req(snapshot_sync_req& req, std::unique_lock<std::recursive_mutex>& guard) {
+AsyncTask<bool> raft_server::handle_snapshot_sync_req(snapshot_sync_req& req, RecursiveCoroMutex::Guard& guard) {
  try {
     // if offset == 0, it is the first object.
     bool is_first_obj = (req.get_offset()) ? false : true;
@@ -538,7 +539,7 @@ AsyncTask<bool> raft_server::handle_snapshot_sync_req(snapshot_sync_req& req, st
             p_in("waiting for state machine pause before applying snapshot: count %zu",
                  ++wait_count);
         }
-        guard.lock();
+        ASYNC_AWAIT(guard.co_lock());
 
         struct ExecAutoResume {
             explicit ExecAutoResume(std::function<void()> func) : clean_func_(func) {}

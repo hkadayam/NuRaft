@@ -38,7 +38,7 @@ class rpc_client_factory;
 class rpc_listener;
 class state_machine;
 class state_mgr;
-class global_mgr;
+class global_mgr; // global_mgr is fully defined only in sync mode (see global_mgr.hxx);
 struct context {
 public:
     context(ptr<state_mgr> mgr,
@@ -138,6 +138,7 @@ public:
      *  User-provided global_mgr pointer.
      *  Used in preference to nuraft_global_mgr::get_instance().
      *  The lifecycle of this object must be managed by the user externally.
+     *  In async mode global_mgr is excised (class body not defined); this pointer is always null and never used.
      */
     global_mgr* custom_global_mgr_;
 

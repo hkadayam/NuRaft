@@ -22,10 +22,10 @@ limitations under the License.
 
 namespace nuraft {
 
-folly::coro::Task<void> durability_signal::wait_until(ulong target_lsn) {
+AsyncTask<void> durability_signal::wait_until(ulong target_lsn) {
     // Fast path: durability already past target, no suspension.
     if (last_durable_.load(std::memory_order_acquire) >= target_lsn) {
-        co_return;
+        ASYNC_RETURN_VOID;
     }
 
     auto w = std::make_shared<waiter>();
@@ -38,12 +38,12 @@ folly::coro::Task<void> durability_signal::wait_until(ulong target_lsn) {
         // closes the gap: any advance() that observed our waiter would have already finished its post; any
         // advance() that ran before we acquired the lock has updated last_durable_ to a value we now see.
         if (last_durable_.load(std::memory_order_acquire) >= target_lsn) {
-            co_return;
+            ASYNC_RETURN_VOID;
         }
         waiters_.push_back(w);
     }
 
-    co_await w->baton;
+    ASYNC_AWAIT(w->baton.wait());
 
     // Remove our waiter from the list. We hold a shared_ptr, so the slot is just a stale entry until removed.
     {
@@ -55,6 +55,7 @@ folly::coro::Task<void> durability_signal::wait_until(ulong target_lsn) {
             }
         }
     }
+    ASYNC_RETURN_VOID;
 }
 
 void durability_signal::advance(ulong new_durable_lsn) {

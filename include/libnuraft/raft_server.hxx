@@ -30,13 +30,10 @@ limitations under the License.
 #include "snapshot_sync_req.hxx"
 #include "rpc_cli.hxx"
 #include "srv_config.hxx"
+#include "async_compat.hxx"
 #include "srv_role.hxx"
 #include "srv_state.hxx"
 #include "timer_task.hxx"
-
-#include <folly/Executor.h>
-#include <folly/coro/Baton.h>
-#include <folly/coro/Task.h>
 
 #include <list>
 #include <map>
@@ -67,6 +64,8 @@ class state_mgr;
 struct context;
 struct raft_params;
 class raft_server : public std::enable_shared_from_this<raft_server> {
+    // nuraft_global_mgr class body is only defined in sync mode; the friend decl acts as an implicit fwd decl in
+    // async mode and is harmless there.
     friend class nuraft_global_mgr;
     friend class raft_server_handler;
     friend class snapshot_io_mgr;
@@ -74,7 +73,7 @@ public:
     struct init_options {
         init_options()
             : skip_initial_election_timeout_(false)
-            , start_server_in_constructor_(false)
+            , start_server_in_constructor_(true)
             , test_mode_flag_(false)
             {}
 
@@ -119,7 +118,7 @@ public:
          * existing reactor / IO thread pool. If left empty the coroutine paths assume the caller has installed a
          * global default executor before raft_server starts.
          */
-        folly::Executor::KeepAlive<> main_executor_;
+        ExecutorHandle main_executor_;
 
         /**
          * Opt-in isolation pool for CPU-heavy or bulk-IO coroutines that would otherwise pin a `main_executor_`
@@ -127,7 +126,7 @@ public:
          * consumer.  Sizing: 1-2 threads typical.  May be left empty; consumers that need it check for null and
          * fall back to `main_executor_`.
          */
-        folly::Executor::KeepAlive<> slow_executor_;
+        ExecutorHandle slow_executor_;
     };
 
     struct limits {
@@ -271,7 +270,7 @@ public:
      * @param srv Configuration of server to add.
      * @return `get_accepted()` will be true on success.
      */
-    ptr< cmd_result< ptr<buffer> > >
+    AsyncTask<ptr< cmd_result< ptr<buffer> > >>
         add_srv(const srv_config& srv);
 
     /**
@@ -282,7 +281,7 @@ public:
      * @param srv_id ID of server to remove.
      * @return `get_accepted()` will be true on success.
      */
-    ptr< cmd_result< ptr<buffer> > >
+    AsyncTask<ptr< cmd_result< ptr<buffer> > >>
         remove_srv(const int srv_id);
 
     /**
@@ -291,7 +290,7 @@ public:
      * Coroutine proposer entry: appends `logs` and suspends until either the leader rejects up front (returns with
      * `accepted == false`), OR the state_machine commit_ext returns for the last entry (returns with
      * `accepted == true && committed == true`).  Reactor thread is released across the commit wait via a
-     * folly::coro::Baton installed on the underlying `cmd_result::when_ready` callback.
+     * Baton (the async_compat alias) installed on the underlying `cmd_result::when_ready` callback.
      *
      * @param logs Set of logs to replicate.
      * @return Task<append_result>.
@@ -320,7 +319,7 @@ public:
      * @param to If `true`, set the server as a learner, otherwise, clear learner flag.
      * @return `ret->get_result_code()` will be OK on success.
      */
-    ptr<cmd_result<ptr<buffer>>> flip_learner_flag(int32 srv_id, bool to);
+    AsyncTask<ptr<cmd_result<ptr<buffer>>>> flip_learner_flag(int32 srv_id, bool to);
 
     /**
      * Parameters for `req_ext_cb` callback function.
@@ -387,19 +386,16 @@ public:
      *     In async mode, this function will return immediately, and the
      *     commit results will be set to returned `cmd_result` instance later.
      */
-    ptr< cmd_result< ptr<buffer> > >
+    AsyncTask<ptr< cmd_result< ptr<buffer> > >>
         append_entries_ext(const std::vector< ptr<buffer> >& logs,
                            const req_ext_params& ext_params);
 
     /**
-     * 1-arg convenience overload — equivalent to `append_entries_ext(logs, req_ext_params())`. Returns the legacy
-     * `cmd_result<ptr<buffer>>` that the coroutine `append_entries` / `append_entries_async` wrappers are built on
-     * top of. Callers that want the structured `append_result` outcome (accepted / committed / value / code / err)
-     * should use the Task<>-returning entries instead.
+     * 1-arg convenience overload — equivalent to `append_entries_ext(logs, req_ext_params())`.
      */
-    ptr< cmd_result< ptr<buffer> > >
+    AsyncTask<ptr< cmd_result< ptr<buffer> > >>
         append_entries_ext(const std::vector< ptr<buffer> >& logs) {
-        return append_entries_ext(logs, req_ext_params());
+        ASYNC_RETURN(ASYNC_AWAIT(append_entries_ext(logs, req_ext_params())));
     }
 
     /**
@@ -462,7 +458,7 @@ public:
      * @param srv_id ID of server to update priority.
      * @param new_priority New priority.
      */
-    void broadcast_priority_change(const int srv_id,
+    AsyncTask<void> broadcast_priority_change(const int srv_id,
                                    const int new_priority);
 
     /**
@@ -487,7 +483,7 @@ public:
      *                     If `-1`, the successor will be chosen
      *                     automatically.
      */
-    void yield_leadership(bool immediate_yield = false,
+    AsyncTask<void> yield_leadership(bool immediate_yield = false,
                           int successor_id = -1);
 
     /**
@@ -497,7 +493,7 @@ public:
      * @return `true` on success. But it does not guarantee to become
      *         the next leader due to various failures.
      */
-    bool request_leadership();
+    AsyncTask<bool> request_leadership();
 
     /**
      * Start the election timer on this server, if this server is a follower.
@@ -512,7 +508,7 @@ public:
      *
      * @param ctx Custom context.
      */
-    void set_user_ctx(const std::string& ctx);
+    AsyncTask<void> set_user_ctx(const std::string& ctx);
 
     /**
      * Get custom context from the current cluster config.
@@ -545,6 +541,14 @@ public:
     { return state_->get_term(); }
 
     /**
+     * Get the term of the last log.
+     *
+     * @return Term of the last log.
+     */
+    ulong get_last_log_term() const
+    { return log_store_->term_at(get_last_log_idx()); }
+
+    /**
      * Get the term of given log index number.
      *
      * @param log_idx Log index number
@@ -552,14 +556,6 @@ public:
      */
     ulong get_log_term(ulong log_idx) const
     { return log_store_->term_at(log_idx); }
-
-    /**
-     * Get the term of the last log.
-     *
-     * @return Term of the last log.
-     */
-    ulong get_last_log_term() const
-    { return log_store_->term_at(get_last_log_idx()); }
 
     /**
      * Get the last log index number.
@@ -711,7 +707,7 @@ public:
      * @param new_config Server configuration to update.
      * @return `true` on success, `false` if rejected.
      */
-    bool update_srv_config(const srv_config& new_config);
+    AsyncTask<bool> update_srv_config(const srv_config& new_config);
 
     /**
      * Peer info structure.
@@ -746,23 +742,25 @@ public:
      * @param srv_id Server ID.
      * @return Peer info.
      */
-    peer_info get_peer_info(int32 srv_id) const;
+    AsyncTask<peer_info> get_peer_info(int32 srv_id) const;
 
     /**
      * Get the info of all peers. Only leader will return peer info.
      *
      * @return Vector of peer info.
      */
-    std::vector<peer_info> get_peer_info_all() const;
+    AsyncTask<std::vector<peer_info>> get_peer_info_all() const;
 
     /**
      * Shut down server instance.
      */
-    void shutdown();
+    AsyncTask<void> shutdown();
 
     /**
-     * Start commit_loop, initialize election timer, and boot the RPC listener.  Must be co_awaited (or invoked
-     * from a sync-build application) — resolves once the raft_server is serving traffic.  Called by the ctor when
+     * Start commit_loop, initialize election timer, and boot the RPC listener.  Also replays uncommitted
+     * config-change entries from the log store (was previously part of the ctor; moved here so construction stays
+     * a pure sync C++ op safe to run from a reactor thread).  Must be co_awaited (or invoked from a sync-build
+     * application) — resolves once the raft_server is serving traffic.  Called by the ctor when
      * `init_options.start_server_in_constructor_ == true`.
      */
     AsyncTask<void> start_server(bool skip_initial_election_timeout);
@@ -777,14 +775,14 @@ public:
      * Leader will re-establish the connection to this server in a few seconds.
      * Only follower will accept this operation.
      */
-    void send_reconnect_request();
+    AsyncTask<void> send_reconnect_request();
 
     /**
      * Update Raft parameters.
      *
      * @param new_params Parameters to set.
      */
-    void update_params(const raft_params& new_params);
+    AsyncTask<void> update_params(const raft_params& new_params);
 
     /**
      * Get the current Raft parameters.
@@ -881,7 +879,7 @@ public:
     /**
      * Set a custom callback function for increasing term.
      */
-    void set_inc_term_func(srv_state::inc_term_func func);
+    AsyncTask<void> set_inc_term_func(srv_state::inc_term_func func);
 
     /**
      * Pause the background execution of the state machine.
@@ -946,7 +944,7 @@ public:
      * on this executor. May be empty if the embedder is using only the sync code paths (asio_service.cxx requires
      * it for the AE path in the coroutine retrofit).
      */
-    folly::Executor::KeepAlive<> main_executor() const { return main_executor_; }
+    ExecutorHandle main_executor() const { return main_executor_; }
 
     /**
      * Options for manual snapshot creation.
@@ -1016,7 +1014,7 @@ public:
      *
      * @return `true` if this server is the part of the full consensus.
      */
-    bool is_part_of_full_consensus();
+    AsyncTask<bool> is_part_of_full_consensus();
 
     /**
      * Check if this server is excluded from the quorum by the leader,
@@ -1096,9 +1094,9 @@ protected:
     void cancel_schedulers();
     void schedule_task(ptr<delayed_task>& task, int32 milliseconds);
     void cancel_task(ptr<delayed_task>& task);
-    bool check_leadership_validity();
-    void check_leadership_transfer();
-    AsyncTask<void> update_rand_timeout();
+    AsyncTask<bool> check_leadership_validity();
+    AsyncTask<void> check_leadership_transfer();
+    void update_rand_timeout();
     void cancel_global_requests();
 
     bool is_regular_member(const ptr<peer>& p);
@@ -1134,10 +1132,10 @@ protected:
     void drop_all_sm_watcher_elems();
 
     AsyncTask<ptr<resp_msg>> handle_ext_msg(req_msg& req,
-                                            std::unique_lock<std::recursive_mutex>& guard);
+                                            RecursiveCoroMutex::Guard& guard);
     AsyncTask<ptr<resp_msg>> handle_install_snapshot_req(
         req_msg& req,
-        std::unique_lock<std::recursive_mutex>& guard);
+        RecursiveCoroMutex::Guard& guard);
     AsyncTask<ptr<resp_msg>> handle_rm_srv_req(req_msg& req);
     AsyncTask<ptr<resp_msg>> handle_add_srv_req(req_msg& req);
     AsyncTask<ptr<resp_msg>> handle_log_sync_req(req_msg& req);
@@ -1152,7 +1150,7 @@ protected:
     AsyncTask<void> handle_leave_cluster_resp(resp_msg& resp);
 
     AsyncTask<bool> handle_snapshot_sync_req(snapshot_sync_req& req,
-                                             std::unique_lock<std::recursive_mutex>& guard);
+                                             RecursiveCoroMutex::Guard& guard);
 
     bool check_cond_for_zp_election();
     AsyncTask<void> request_prevote();
@@ -1177,7 +1175,7 @@ protected:
     AsyncTask<bool> try_update_precommit_index(ulong desired, const size_t MAX_ATTEMPTS = 10);
 
     AsyncTask<void> handle_ext_resp(ptr<resp_msg>& resp, ptr<rpc_exception>& err);
-    void handle_ext_resp_err(rpc_exception& err);
+    AsyncTask<void> handle_ext_resp_err(rpc_exception& err);
     AsyncTask<void> handle_join_leave_rpc_err(msg_type t_msg, ptr<peer> p);
     void reset_srv_to_join();
     void reset_srv_to_leave();
@@ -1209,7 +1207,7 @@ protected:
     void invite_srv_to_join_cluster();
     AsyncTask<void> rm_srv_from_cluster(int32 srv_id);
     int get_snapshot_sync_block_size() const;
-    void on_snapshot_completed(ptr<snapshot> s,
+    AsyncTask<void> on_snapshot_completed(ptr<snapshot> s,
                                ptr<cmd_result<uint64_t>> manual_creation_cb,
                                bool result,
                                ptr<std::exception>& err);
@@ -1217,7 +1215,8 @@ protected:
                           bool result,
                           ptr<std::exception>& err);
     void on_retryable_req_err(ptr<peer>& p, ptr<req_msg>& req);
-    ulong term_for_log(ulong log_idx);
+    AsyncTask<ulong> term_for_log(ulong log_idx);
+    std::optional<ulong> try_term_for_log(ulong log_idx);
 
     // Coroutine that replaces the legacy bg_commit_thread_ loop. Suspends on commit_baton_ until commit() posts
     // it, then drains the commit pipeline via commit_in_bg_exec. Scheduled on main_executor_ at server start.
@@ -1234,13 +1233,13 @@ protected:
 
     AsyncTask<void> scan_sm_commit_and_notify(uint64_t idx_upto);
 
-    uint64_t find_sm_commit_idx_to_notify();
+    AsyncTask<uint64_t> find_sm_commit_idx_to_notify();
 
     uint64_t update_sm_commit_notifier_target_idx(uint64_t to);
 
     bool reset_sm_commit_notifier_target_idx(uint64_t expected);
 
-    ptr< cmd_result< ptr<buffer> > >
+    AsyncTask<ptr< cmd_result< ptr<buffer> > >>
         send_msg_to_leader(ptr<req_msg>& req,
                            const req_ext_params& ext_params = req_ext_params());
 
@@ -1275,13 +1274,15 @@ protected:
 
     void remove_peer_from_peers(const ptr<peer>& pp);
 
-    void check_overall_status();
+    AsyncTask<void> check_overall_status();
 
     AsyncTask<void> request_append_entries_for_all();
 
     uint64_t get_current_leader_index();
 
+#ifndef NURAFT_CORO_MODE
     global_mgr* get_global_mgr() const;
+#endif
 
 protected:
     static const int default_snapshot_sync_block_size;
@@ -1303,7 +1304,7 @@ protected:
      * `commit_bg_stopped_ = true` inside commit_loop happens BEFORE the executor finalizes the task object, leaving
      * a use-after-free window if the destructor only spun on the bool. Waiting on this future closes the window.
      */
-    folly::SemiFuture<folly::Unit> commit_loop_future_ = folly::SemiFuture<folly::Unit>::makeEmpty();
+    JoinHandle commit_loop_future_;
 
     /**
      * Multi-waiter signal that backs the follower's flush wait in handle_append_entries. Replaces the legacy
@@ -1323,19 +1324,19 @@ protected:
      * SemiFuture holding the append_entries_in_bg coroutine's completion, captured at server start so the
      * destructor can block until the coroutine frame is fully unwound before members are torn down.
      */
-    folly::SemiFuture< folly::Unit > append_bg_future_{folly::SemiFuture< folly::Unit >::makeEmpty()};
+    JoinHandle append_bg_future_;
 
     /**
      * Executor that hosts raft_server coroutine work (commit_loop, proposer wrappers). Captured from
      * init_options.main_executor_ at construction time.
      */
-    folly::Executor::KeepAlive<> main_executor_;
+    ExecutorHandle main_executor_;
 
     /**
      * Sidecar executor for sync state_machine hops (commit_config, apply_snapshot, rollback_ext). Captured from
      * init_options.slow_executor_ at construction time.
      */
-    folly::Executor::KeepAlive<> slow_executor_;
+    ExecutorHandle slow_executor_;
 
     /**
      * `true` if this server is ready to serve operation.
@@ -1466,6 +1467,12 @@ protected:
      * Will not accept any request.
      */
     std::atomic<bool> stopping_;
+
+    /**
+     * `true` once shutdown() has completed.  The destructor asserts this flag so an embedder that skips shutdown()
+     * fails loud instead of silently racing with in-flight coroutines.
+     */
+    std::atomic<bool> shutdown_completed_{false};
 
     /**
      * `true` if background commit thread has been terminated.
@@ -1716,12 +1723,12 @@ protected:
     /**
      * Lock of entire Raft operation.
      */
-    mutable std::recursive_mutex lock_;
+    mutable RecursiveCoroMutex lock_;
 
     /**
      * Lock of handling client request and role change.
      */
-    std::recursive_mutex cli_lock_;
+    RecursiveCoroMutex cli_lock_;
 
     /**
      * Lock to allow only one thread for commit.

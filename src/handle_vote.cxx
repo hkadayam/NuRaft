@@ -45,7 +45,7 @@ bool raft_server::check_cond_for_zp_election() {
     return false;
 }
 
-void raft_server::request_prevote() {
+AsyncTask<void> raft_server::request_prevote() {
     ptr<raft_params> params = ctx_->get_params();
     ptr<cluster_config> c_config = get_config();
     for (peer_itor it = peers_.begin(); it != peers_.end(); ++it) {
@@ -137,8 +137,8 @@ void raft_server::request_prevote() {
         } else {
             p_in("[PRIORITY] will not initiate pre-vote due to priority: "
                  "target %d, mine %d", target_priority_, my_priority_);
-            restart_election_timer();
-            return;
+            ASYNC_AWAIT(restart_election_timer());
+            ASYNC_RETURN_VOID;
         }
     }
 
@@ -146,7 +146,7 @@ void raft_server::request_prevote() {
          "log term %" PRIu64 ", priority (target %d / mine %d)\n",
          id_, srv_role_to_string(role_).c_str(),
          state_->get_term(), log_store_->next_slot() - 1,
-         term_for_log(log_store_->next_slot() - 1),
+         ASYNC_AWAIT(term_for_log(log_store_->next_slot() - 1)),
          target_priority_, my_priority_);
 
     for (peer_itor it = peers_.begin(); it != peers_.end(); ++it) {
@@ -161,7 +161,7 @@ void raft_server::request_prevote() {
                             msg_type::pre_vote_request,
                             id_,
                             pp->get_id(),
-                            term_for_log(log_store_->next_slot() - 1),
+                            ASYNC_AWAIT(term_for_log(log_store_->next_slot() - 1)),
                             log_store_->next_slot() - 1,
                             quick_commit_index_.load() ) );
         if (pp->make_busy()) {
@@ -194,9 +194,10 @@ void raft_server::request_prevote() {
             // LCOV_EXCL_STOP
         }
     }
+    ASYNC_RETURN_VOID;
 }
 
-void raft_server::initiate_vote(bool force_vote) {
+AsyncTask<void> raft_server::initiate_vote(bool force_vote) {
     int grace_period = ctx_->get_params()->grace_period_of_lagging_state_machine_;
     ulong cur_term = state_->get_term();
     if ( !force_vote &&
@@ -221,7 +222,7 @@ void raft_server::initiate_vote(bool force_vote) {
             p_in("grace period: %d, term %" PRIu64 ", waited %" PRIu64
                  " ms, skip initiating vote",
                  grace_period, cur_term, vote_init_timer_.get_ms());
-            return;
+            ASYNC_RETURN_VOID;
 
         } else {
             p_in("grace period: %d, no new leader detected for term %" PRIu64
@@ -247,13 +248,14 @@ void raft_server::initiate_vote(bool force_vote) {
         election_completed_ = false;
         // NOTE: Following `request_vote` will call `save_state()`,
         //       hence we don't call it here even though `state_` changes.
-        request_vote(force_vote);
+        ASYNC_AWAIT(request_vote(force_vote));
     }
 
     if (role_ != srv_role::leader) {
         hb_alive_ = false;
         leader_ = -1;
     }
+    ASYNC_RETURN_VOID;
 }
 
 AsyncTask<void> raft_server::request_vote(bool force_vote) {
@@ -261,11 +263,15 @@ AsyncTask<void> raft_server::request_vote(bool force_vote) {
     ASYNC_AWAIT(ctx_->state_mgr_->save_state(*state_));
     votes_granted_ += 1;
     votes_responded_ += 1;
+
+    ulong v_last_log_idx = log_store_->next_slot() - 1;
+    ulong v_last_log_term = ASYNC_AWAIT(term_for_log(v_last_log_idx));
+
     p_in("[VOTE INIT] my id %d, my role %s, term %" PRIu64 ", log idx %" PRIu64 ", "
          "log term %" PRIu64 ", priority (target %d / mine %d)\n",
          id_, srv_role_to_string(role_).c_str(),
-         state_->get_term(), log_store_->next_slot() - 1,
-         term_for_log(log_store_->next_slot() - 1),
+         state_->get_term(), v_last_log_idx,
+         v_last_log_term,
          target_priority_, my_priority_);
 
     // is this the only server?
@@ -286,8 +292,8 @@ AsyncTask<void> raft_server::request_vote(bool force_vote) {
                              msg_type::request_vote_request,
                              id_,
                              pp->get_id(),
-                             term_for_log(log_store_->next_slot() - 1),
-                             log_store_->next_slot() - 1,
+                             v_last_log_term,
+                             v_last_log_idx,
                              quick_commit_index_.load() );
         if (force_vote) {
             // Add a special log entry to let receivers ignore the priority.
@@ -546,7 +552,7 @@ AsyncTask<void> raft_server::handle_prevote_resp(resp_msg& resp) {
             p_ft("too many pre-vote rejections, probably this node is not "
                  "receiving heartbeat from leader. "
                  "we should re-establish the network connection");
-            send_reconnect_request();
+            ASYNC_AWAIT(send_reconnect_request());
         }
     }
 

@@ -29,6 +29,7 @@ limitations under the License.
 #include "pp_util.hxx"
 #include "ptr.hxx"
 
+#include <optional>
 #include <vector>
 
 namespace nuraft {
@@ -130,6 +131,13 @@ public:
     virtual AsyncTask<ptr<log_entry>> entry_at(ulong index) = 0;
 
     /**
+     * Non-suspending fast-path lookup for `entry_at`.  Returns `nullopt` on a cache miss; callers should fall
+     * back to `entry_at` (via `ASYNC_TRY_OR_AWAIT`) in that case.  Default impl reports miss unconditionally —
+     * implementations with an in-memory cache override to serve hits synchronously.
+     */
+    virtual std::optional<ptr<log_entry>> try_entry_at(ulong index) { return std::nullopt; }
+
+    /**
      * Get the term for the log entry at the specified index.
      * Suggest to stop the system if the index >= this->next_slot()
      *
@@ -138,6 +146,11 @@ public:
      *         0 if index < this->start_index().
      */
     virtual AsyncTask<ulong> term_at(ulong index) = 0;
+
+    /**
+     * Non-suspending fast-path lookup for `term_at`; same contract as `try_entry_at`.
+     */
+    virtual std::optional<ulong> try_term_at(ulong index) { return std::nullopt; }
 
     /**
      * Pack the given number of log items starting from the given index.

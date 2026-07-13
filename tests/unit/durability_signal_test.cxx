@@ -22,6 +22,8 @@ limitations under the License.
 
 #include "test_common.h"
 
+#ifdef NURAFT_CORO_MODE
+
 #include <folly/coro/BlockingWait.h>
 #include <folly/coro/Collect.h>
 #include <folly/coro/Task.h>
@@ -207,3 +209,10 @@ int main(int argc, char** argv) {
 
     return 0;
 }
+
+#else // NURAFT_CORO_MODE
+
+// durability_signal is a coroutine-only primitive; this test suite has no meaning in sync builds.
+int main(int, char**) { return 0; }
+
+#endif

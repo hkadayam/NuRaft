@@ -223,7 +223,8 @@ AsyncTask<bool> raft_server::commit_in_bg_exec(size_t timeout_ms) {
              quick_commit_index_.load(),
              index_to_commit);
 
-        ptr<log_entry> le = ASYNC_AWAIT(log_store_->entry_at(index_to_commit));
+        ptr<log_entry> le = ASYNC_TRY_OR_AWAIT(log_store_->try_entry_at(index_to_commit),
+                                                log_store_->entry_at(index_to_commit));
         if (!le) {
             // LCOV_EXCL_START
             p_ft("failed to get log entry with idx %" PRIu64 "", index_to_commit);
@@ -315,7 +316,7 @@ AsyncTask<bool> raft_server::commit_in_bg_exec(size_t timeout_ms) {
     }
 
     if (ctx_->get_params()->track_peers_sm_commit_idx_) {
-        uint64_t target_idx = find_sm_commit_idx_to_notify();
+        uint64_t target_idx = ASYNC_AWAIT(find_sm_commit_idx_to_notify());
         uint64_t target_idx2 = update_sm_commit_notifier_target_idx(target_idx);
         if (target_idx != target_idx2) {
             p_tr("sm commit notify ready: %" PRIu64 ", target idx: %" PRIu64
@@ -344,7 +345,7 @@ raft_server::commit_app_log(ulong idx_to_commit,
         ctx_->state_mgr_->system_exit(raft_err::N23_precommit_order_inversion);
         _sys_exit(-1);
     }
-    ret_value = ASYNC_AWAIT(state_machine_->commit_ext_chained(sm_idx, le->bufs()));
+    ret_value = ASYNC_AWAIT(state_machine_->commit_ext_chained(sm_idx, le->value_bufs()));
     if (ret_value) ret_value->pos(0);
 
     auto params = ctx_->get_params();
@@ -553,7 +554,7 @@ AsyncTask<void> raft_server::scan_sm_commit_and_notify(uint64_t idx_upto) {
     ASYNC_RETURN_VOID;
 }
 
-uint64_t raft_server::find_sm_commit_idx_to_notify() {
+AsyncTask<uint64_t> raft_server::find_sm_commit_idx_to_notify() {
     ptr<raft_params> params = ctx_->get_params();
 
     recur_lock(lock_);
@@ -591,22 +592,25 @@ uint64_t raft_server::find_sm_commit_idx_to_notify() {
     }
     min_commit_idx = commit_idx_list[idx_to_pick];
 
-    return min_commit_idx;
+    ASYNC_RETURN(min_commit_idx);
 }
 
+// Lock-free: monotonic-advance CAS loop.  `sm_commit_notifier_target_idx_` is atomic; no other invariant
+// requires holding lock_ across this update.
 uint64_t raft_server::update_sm_commit_notifier_target_idx(uint64_t to) {
-    recur_lock(lock_);
-    if (sm_commit_notifier_target_idx_ >= to) {
-        // Already set to a larger value.
-        return sm_commit_notifier_target_idx_;
+    uint64_t cur = sm_commit_notifier_target_idx_.load(std::memory_order_relaxed);
+    while (cur < to) {
+        if (sm_commit_notifier_target_idx_.compare_exchange_weak(cur, to, std::memory_order_acq_rel)) {
+            return to;
+        }
+        // cur is updated on CAS failure — loop.
     }
-    sm_commit_notifier_target_idx_ = to;
-    return sm_commit_notifier_target_idx_;
+    return cur;
 }
 
+// Lock-free: single atomic store.
 bool raft_server::reset_sm_commit_notifier_target_idx(uint64_t expected) {
-    recur_lock(lock_);
-    sm_commit_notifier_notified_idx_ = expected;
+    sm_commit_notifier_notified_idx_.store(expected, std::memory_order_release);
     return true;
 }
 
@@ -761,7 +765,8 @@ AsyncTask<bool> raft_server::snapshot_and_compact(ulong committed_idx, bool forc
 
             while (conf->get_log_idx() > committed_idx
                    && conf->get_prev_log_idx() >= log_store_->start_index()) {
-                ptr<log_entry> conf_log(ASYNC_AWAIT(log_store_->entry_at(conf->get_prev_log_idx())));
+                ptr<log_entry> conf_log(ASYNC_TRY_OR_AWAIT(log_store_->try_entry_at(conf->get_prev_log_idx()),
+                                                            log_store_->entry_at(conf->get_prev_log_idx())));
                 conf = cluster_config::deserialize(conf_log->get_buf());
             }
 
@@ -803,9 +808,18 @@ AsyncTask<bool> raft_server::snapshot_and_compact(ulong committed_idx, bool forc
                  committed_idx,
                  log_term_to_compact);
             timer_helper tt;
-            bool result = ASYNC_AWAIT(state_machine_->create_snapshot(*new_snapshot));
+            // state_machine::create_snapshot is the one method that stayed on the upstream callback signature;
+            // wrap the callback in a Baton so this coroutine caller can await completion uniformly.  Sync mode's
+            // Baton wraps EventAwaiter and behaves identically.
+            Baton snp_done;
+            bool result = false;
             ptr<std::exception> err_ptr = nullptr;
-            on_snapshot_completed(new_snapshot, manual_creation_cb, result, err_ptr);
+            async_result<bool>::handler_type snp_cb =
+                [&snp_done, &result, &err_ptr]
+                (bool& r, ptr<std::exception>& e) { result = r; err_ptr = e; snp_done.post(); };
+            state_machine_->create_snapshot(*new_snapshot, snp_cb);
+            ASYNC_AWAIT(snp_done.wait());
+            ASYNC_AWAIT(on_snapshot_completed(new_snapshot, manual_creation_cb, result, err_ptr));
             p_in("create snapshot idx %" PRIu64 " log_term %" PRIu64 " done: %" PRIu64
                  " us elapsed",
                  committed_idx,
@@ -829,7 +843,7 @@ AsyncTask<bool> raft_server::snapshot_and_compact(ulong committed_idx, bool forc
     }
 }
 
-void raft_server::on_snapshot_completed(ptr<snapshot> s,
+AsyncTask<void> raft_server::on_snapshot_completed(ptr<snapshot> s,
                                         ptr<cmd_result<uint64_t>> manual_creation_cb,
                                         bool result,
                                         ptr<std::exception>& err) {
@@ -886,6 +900,7 @@ void raft_server::on_snapshot_completed(ptr<snapshot> s,
     }
 
     snp_in_progress_.store(false);
+    ASYNC_RETURN_VOID;
 }
 
 void raft_server::on_log_compacted(ulong log_idx, bool result, ptr<std::exception>& err) {

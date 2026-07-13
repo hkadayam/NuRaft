@@ -17,7 +17,6 @@ limitations under the License.
 
 #include "snapshot_sync_ctx.hxx"
 
-#include "event_awaiter.hxx"
 #include "peer.hxx"
 #include "raft_server.hxx"
 #include "state_machine.hxx"
@@ -65,11 +64,13 @@ struct snapshot_io_mgr::io_queue_elem {
 };
 
 
-snapshot_io_mgr::snapshot_io_mgr()
-    : io_thread_ea_(new EventAwaiter())
-    , terminating_(false)
-{
-    io_thread_ = std::thread(&snapshot_io_mgr::async_io_loop, this);
+snapshot_io_mgr::snapshot_io_mgr() : terminating_(false) {
+    io_thread_future_ = ASYNC_SPAWN(
+        io_executor_.get(),
+        [this]() -> AsyncTask<void> {
+            ASYNC_AWAIT(async_io_loop());
+        }
+    );
 }
 
 snapshot_io_mgr::~snapshot_io_mgr() {
@@ -109,7 +110,7 @@ bool snapshot_io_mgr::push(ptr<raft_server> r,
 }
 
 void snapshot_io_mgr::invoke() {
-    io_thread_ea_->invoke();
+    io_thread_baton_.post();
 }
 
 void snapshot_io_mgr::drop_reqs(raft_server* r) {
@@ -140,23 +141,22 @@ bool snapshot_io_mgr::has_pending_request(raft_server* r, int srv_id) {
 
 void snapshot_io_mgr::shutdown() {
     terminating_ = true;
-    if (io_thread_.joinable()) {
-        io_thread_ea_->invoke();
-        io_thread_.join();
+    io_thread_baton_.post();
+    if (io_thread_future_.joinable()) {
+        io_thread_future_.join();
     }
+    io_executor_.join();
 }
 
-void snapshot_io_mgr::async_io_loop() {
-    std::string thread_name = "nuraft_snp_io";
-#ifdef __linux__
-    pthread_setname_np(pthread_self(), thread_name.c_str());
-#elif __APPLE__
-    pthread_setname_np(thread_name.c_str());
-#endif
+AsyncTask<void> snapshot_io_mgr::async_io_loop() {
+    // Sync mode names the current std::thread; async mode's NamedThreadFactory already named the executor thread.
+    set_current_thread_name("nuraft_snp_io");
 
     do {
-        io_thread_ea_->wait_ms(1000);
-        io_thread_ea_->reset();
+        // 1s deadline preserves the original safety-poll fallback in case a push site forgets to invoke() —
+        // loop re-scans the queue at least every second regardless.
+        ASYNC_AWAIT(io_thread_baton_.wait_for(std::chrono::milliseconds(1000)));
+        io_thread_baton_.reset();
 
         std::list< ptr<io_queue_elem> > reqs;
         std::list< ptr<io_queue_elem> > reqs_to_return;
@@ -191,9 +191,9 @@ void snapshot_io_mgr::async_io_loop() {
             ptr<buffer> data = nullptr;
             bool is_last_request = false;
 
-            int rc = elem->raft_->state_machine_->read_logical_snp_obj
+            int rc = ASYNC_AWAIT(elem->raft_->state_machine_->read_logical_snp_obj
                      ( *elem->snapshot_, user_snp_ctx, obj_idx,
-                       data, is_last_request );
+                       data, is_last_request ));
             if (rc < 0) {
                 // Snapshot read failed.
                 p_wn( "reading snapshot (idx %" PRIu64 ", term %" PRIu64
@@ -276,7 +276,16 @@ void snapshot_io_mgr::async_io_loop() {
             }
         }
 
+        // If we requeued anything (peer was busy), schedule a retry after a short delay.  Replaces the original
+        // wait_ms(1000) polling fallback with a bounded post-delay retry, so a persistently busy peer does not
+        // tight-loop the worker.
+        if (!reqs_to_return.empty() && !terminating_) {
+            ASYNC_AWAIT(co_sleep_for(std::chrono::milliseconds(100)));
+            io_thread_baton_.post();
+        }
+
     } while (!terminating_);
+    ASYNC_RETURN_VOID;
 }
 
 }

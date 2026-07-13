@@ -37,8 +37,6 @@ limitations under the License.
 #include "state_mgr.hxx"
 #include "tracer.hxx"
 
-#include <folly/coro/Invoke.h>
-
 #include <cassert>
 #include <random>
 #include <sstream>
@@ -100,14 +98,32 @@ raft_server::raft_server(context* ctx, const init_options& opt)
     , srv_to_leave_(nullptr)
     , srv_to_leave_target_idx_(0)
     , conf_to_add_(nullptr)
-    , resp_handler_( (rpc_handler)std::bind( &raft_server::handle_peer_resp,
-                                             this,
-                                             std::placeholders::_1,
-                                             std::placeholders::_2 ) )
-    , ex_resp_handler_( (rpc_handler)std::bind( &raft_server::handle_ext_resp,
-                                                this,
-                                                std::placeholders::_1,
-                                                std::placeholders::_2 ) )
+    // Response handlers are invoked from the asio callback thread when an outbound RPC completes.
+    // handle_peer_resp / handle_ext_resp are AsyncTask<void> and must run on this raft_server's main_executor_
+    // (RecursiveCoroMutex fast path assumes the owning coroutine chain sticks to one executor).  We fire-and-
+    // forget dispatch via ASYNC_INVOKE — asio's thread does no raft work.  Sync mode collapses to a direct call.
+    , resp_handler_(
+        [this](ptr<resp_msg>& r, ptr<rpc_exception>& e) {
+            auto r_c = r;
+            auto e_c = e;
+            ASYNC_INVOKE(
+                main_executor_,
+                [this, r_c, e_c]() mutable -> AsyncTask<void> {
+                    ASYNC_AWAIT(handle_peer_resp(r_c, e_c));
+                }
+            );
+        } )
+    , ex_resp_handler_(
+        [this](ptr<resp_msg>& r, ptr<rpc_exception>& e) {
+            auto r_c = r;
+            auto e_c = e;
+            ASYNC_INVOKE(
+                main_executor_,
+                [this, r_c, e_c]() mutable -> AsyncTask<void> {
+                    ASYNC_AWAIT(handle_ext_resp(r_c, e_c));
+                }
+            );
+        } )
     , last_snapshot_(ctx->state_machine_->last_snapshot())
     , ea_follower_log_append_(new EventAwaiter())
     , test_mode_flag_(opt.test_mode_flag_)
@@ -125,7 +141,7 @@ raft_server::raft_server(context* ctx, const init_options& opt)
          last_rcvd_valid_append_entries_req_.get_ms());
 
     main_executor_ = opt.main_executor_;
-    sync_executor_ = opt.sync_executor_;
+    slow_executor_ = opt.slow_executor_;
 
     if (opt.raft_callback_) {
         ctx->set_cb_func(opt.raft_callback_);
@@ -185,46 +201,6 @@ raft_server::raft_server(context* ctx, const init_options& opt)
     }
     p_in("%s", init_msg.str().c_str());
 
-    /**
-     * I found this implementation is also a victim of bug
-     *     https://groups.google.com/forum/#!topic/raft-dev/t4xj6dJTP6E
-     * As the implementation is based on Diego's thesis
-     *
-     * Fix:
-     * We should never load configurations that is not committed,
-     * this prevents an old server from replicating an obsoleted config to
-     * other servers.
-     *
-     * The prove is as below:
-     * Assume S0 is the last committed server set for the old server A
-     * |- EXITS Log l which has been committed but l !BELONGS TO A.logs
-     *     =>  Vote(A) < Majority(S0)
-     * In other words, we need to prove that A cannot be elected to leader
-     * if any logs/configs has been committed.
-     *
-     * Case #1, There is no configuration change since S0, then it's
-     *          obvious that
-     *          Vote(A) < Majority(S0), see the core Algorithm.
-     * Case #2, There are one or more configuration changes since S0,
-     *          then at the time of first configuration change was
-     *          committed, there are at least Majority(S0 - 1) servers
-     *          committed the configuration change
-     *          Majority(S0 - 1) + Majority(S0) > S0 => Vote(A) < Majority(S0)
-     * -|
-     */
-    for ( ulong i = std::max( sm_commit_index_ + 1,
-                              log_store_->start_index() );
-          i < log_store_->next_slot();
-          ++i ) {
-        auto const entry = log_store_->entry_at(i);
-        if (entry->get_val_type() == log_val_type::conf) {
-            p_in( "detect a configuration change "
-                  "that is not committed yet at index %" PRIu64 "", i );
-            config_changing_ = true;
-            break;
-        }
-    }
-
     std::stringstream peer_info_msg;
     auto srvs_end = c_conf->get_servers().end();
     for (auto it = c_conf->get_servers().begin(); it != srvs_end; ++it) {
@@ -281,11 +257,12 @@ raft_server::raft_server(context* ctx, const init_options& opt)
         // start_server_in_constructor_ still get the legacy inline-start semantics.  Callers that need to
         // co_await start completion should leave start_server_in_constructor_=false (the default) and
         // co_await start_server() explicitly.
-        folly::coro::co_invoke(
+        ASYNC_INVOKE(
+            main_executor_,
             [this, skip = opt.skip_initial_election_timeout_]() -> AsyncTask<void> {
                 ASYNC_AWAIT(start_server(skip));
             }
-        ).scheduleOn(main_executor_).start();
+        );
     }
 }
 
@@ -294,11 +271,49 @@ AsyncTask<void> raft_server::start_server(bool skip_initial_election_timeout)
     ptr<raft_params> params = ctx_->get_params();
     sm_commit_notifier_target_idx_ = 0;
     sm_commit_notifier_notified_idx_ = 0;
-    // commit_loop is always scheduled on the injected main_executor_, regardless of whether nuraft_global_mgr is
-    // configured.  In the coro retrofit, global_mgr's shared worker pool was for sharing one commit thread across
-    // many raft_servers — the per-server commit_loop coroutine running on main_executor_ already provides that
-    // sharing (M reactor threads servicing N groups), so the global_mgr commit worker is redundant.  Append-side
-    // workers still go through global_mgr when set; otherwise a per-server bg_append_thread is spawned.
+
+    /**
+     * I found this implementation is also a victim of bug
+     *     https://groups.google.com/forum/#!topic/raft-dev/t4xj6dJTP6E
+     * As the implementation is based on Diego's thesis
+     *
+     * Fix:
+     * We should never load configurations that is not committed,
+     * this prevents an old server from replicating an obsoleted config to
+     * other servers.
+     *
+     * The prove is as below:
+     * Assume S0 is the last committed server set for the old server A
+     * |- EXITS Log l which has been committed but l !BELONGS TO A.logs
+     *     =>  Vote(A) < Majority(S0)
+     * In other words, we need to prove that A cannot be elected to leader
+     * if any logs/configs has been committed.
+     *
+     * Case #1, There is no configuration change since S0, then it's
+     *          obvious that
+     *          Vote(A) < Majority(S0), see the core Algorithm.
+     * Case #2, There are one or more configuration changes since S0,
+     *          then at the time of first configuration change was
+     *          committed, there are at least Majority(S0 - 1) servers
+     *          committed the configuration change
+     *          Majority(S0 - 1) + Majority(S0) > S0 => Vote(A) < Majority(S0)
+     * -|
+     */
+    for ( ulong i = std::max( sm_commit_index_ + 1,
+                              log_store_->start_index() );
+          i < log_store_->next_slot();
+          ++i ) {
+        auto const entry = ASYNC_AWAIT(log_store_->entry_at(i));
+        if (entry->get_val_type() == log_val_type::conf) {
+            p_in( "detect a configuration change "
+                  "that is not committed yet at index %" PRIu64 "", i );
+            config_changing_ = true;
+            break;
+        }
+    }
+    // commit_loop is always scheduled on the injected main_executor_.  In sync mode append-side work optionally
+    // routes through nuraft_global_mgr's shared thread pool when configured; in async mode global_mgr is
+    // excluded (see global_mgr.hxx) and append work always runs on main_executor_.
     if (!main_executor_) {
         p_ft("init_options.main_executor_ is not set; commit_loop cannot be scheduled");
         ctx_->state_mgr_->system_exit(raft_err::N20_background_commit_err);
@@ -308,25 +323,28 @@ AsyncTask<void> raft_server::start_server(bool skip_initial_election_timeout)
     // start_server_in_constructor_ defaults to true) so shared_from_this() throws bad_weak_ptr at this point.
     // Lifetime is instead handled by the destructor — stopping_=true + commit_baton_.post() + spin on
     // commit_bg_stopped_ guarantees the coroutine has returned before raft_server is torn down.
-    commit_loop_future_ = folly::coro::co_invoke(
+    commit_loop_future_ = ASYNC_SPAWN(
+        main_executor_,
         [this]() -> AsyncTask<void> {
             ASYNC_AWAIT(commit_loop());
         }
-    ).scheduleOn(main_executor_).start();
+    );
 
-    global_mgr* mgr = get_global_mgr();
-    if (mgr) {
+#ifndef NURAFT_CORO_MODE
+    if (global_mgr* mgr = get_global_mgr()) {
         p_in("global manager is detected. will use shared thread pool for append");
         append_bg_stopped_ = true;
         mgr->init_raft_server(this);
-
-    } else {
-        p_in("global manager does not exist; using per-server coroutine on main_executor_ for append");
-        append_bg_future_ = folly::coro::co_invoke(
+    } else
+#endif
+    {
+        p_in("using per-server main_executor_ for append");
+        append_bg_future_ = ASYNC_SPAWN(
+            main_executor_,
             [this]() -> AsyncTask<void> {
                 ASYNC_AWAIT(append_entries_in_bg());
             }
-        ).scheduleOn(main_executor_).start();
+        );
     }
 
     if (skip_initial_election_timeout) {
@@ -363,19 +381,10 @@ AsyncTask<void> raft_server::start_server(bool skip_initial_election_timeout)
 }
 
 raft_server::~raft_server() {
-    // For the case that user does not call shutdown() and directly
-    // destroy the current `raft_server` instance.
-    cancel_global_requests();
-
-    recur_lock(lock_);
-    stopping_ = true;
-    commit_baton_.post();
-    bg_append_baton_.post();
-    std::unique_lock<std::mutex> lock(ready_to_stop_cv_lock_);
-    ready_to_stop_cv_.wait_for( lock,
-                                std::chrono::milliseconds(10),
-                                [this](){ return commit_bg_stopped_.load(); } );
-    cancel_schedulers();
+    // Embedder contract: shutdown() must have been called (and completed) before the raft_server is destroyed.
+    // The dtor takes no locks — all reactor-facing state is expected to have been drained by shutdown().
+    assert(shutdown_completed_.load(std::memory_order_acquire) &&
+           "raft_server destroyed without calling shutdown()");
     delete ea_sm_commit_exec_in_progress_;
     delete ea_follower_log_append_;
 }
@@ -394,7 +403,7 @@ void raft_server::update_rand_timeout() {
          params->election_timeout_upper_bound_);
 }
 
-void raft_server::update_params(const raft_params& new_params) {
+AsyncTask<void> raft_server::update_params(const raft_params& new_params) {
     recur_lock(lock_);
 
     ptr<raft_params> clone = cs_new<raft_params>(new_params);
@@ -403,14 +412,16 @@ void raft_server::update_params(const raft_params& new_params) {
 
     update_rand_timeout();
     if (role_ != srv_role::leader) {
-        restart_election_timer();
+        ASYNC_AWAIT(restart_election_timer());
     }
+
     for (auto& entry: peers_) {
         peer* p = entry.second.get();
         auto_lock(p->get_lock());
         p->set_hb_interval(clone->heart_beat_interval_);
         p->resume_hb_speed();
     }
+    ASYNC_RETURN_VOID;
 }
 
 void raft_server::apply_and_log_current_params() {
@@ -500,13 +511,14 @@ void raft_server::stop_server() {
 }
 
 void raft_server::cancel_global_requests() {
-    global_mgr* mgr = get_global_mgr();
-    if (mgr) {
+#ifndef NURAFT_CORO_MODE
+    if (global_mgr* mgr = get_global_mgr()) {
         mgr->close_raft_server(this);
     }
+#endif
 }
 
-void raft_server::shutdown() {
+AsyncTask<void> raft_server::shutdown() {
     p_in("shutting down raft core");
 
     // If the global manager exists, cancel all pending requests.
@@ -539,8 +551,8 @@ void raft_server::shutdown() {
         commit_baton_.post();
         std::this_thread::yield();
     }
-    if (commit_loop_future_.valid()) {
-        std::move(commit_loop_future_).wait();
+    if (commit_loop_future_.joinable()) {
+        commit_loop_future_.join();
     }
 
     p_in("commit_loop coroutine stopped.");
@@ -580,8 +592,8 @@ void raft_server::shutdown() {
     }
     p_in("sent stop signal to background append coroutine.");
 
-    if (append_bg_future_.valid()) {
-        std::move(append_bg_future_).get();
+    if (append_bg_future_.joinable()) {
+        append_bg_future_.join();
     }
 
     {
@@ -593,7 +605,9 @@ void raft_server::shutdown() {
     p_in("clean up auto-forwarding clients");
     cleanup_auto_fwd_pkgs();
 
+    shutdown_completed_.store(true, std::memory_order_release);
     p_in("raft_server shutdown completed.");
+    ASYNC_RETURN_VOID;
 }
 
 bool raft_server::is_regular_member(const ptr<peer>& p) {
@@ -783,7 +797,7 @@ size_t raft_server::get_num_stale_peers() {
     return count;
 }
 
-folly::coro::Task<ptr<resp_msg>>
+AsyncTask<ptr<resp_msg>>
 raft_server::process_req(req_msg& req,
                          const req_ext_params& ext_params) {
     cb_func::Param param(id_, leader_);
@@ -791,7 +805,7 @@ raft_server::process_req(req_msg& req,
     CbReturnCode rc = ctx_->cb_func_.call(cb_func::ProcessReq, &param);
     if (rc == CbReturnCode::ReturnNull) {
         p_wn("by callback, return null");
-        co_return nullptr;
+        ASYNC_RETURN(nullptr);
     }
 
     p_db( "Receive a %s message from %d with LastLogIndex=%" PRIu64 ", "
@@ -809,14 +823,12 @@ raft_server::process_req(req_msg& req,
     if (stopping_) {
         // Shutting down, ignore all incoming messages.
         p_wn("stopping, return null");
-        co_return nullptr;
+        ASYNC_RETURN(nullptr);
     }
 
     if ( req.get_type() == msg_type::client_request ) {
-        // Client request doesn't need to go through below process. handle_cli_req_prelock is still sync — it does
-        // only in-memory work on the leader (validate, quick_append, register cmd_result, fan out via
-        // request_append_entries_for_all).  Plain return; no co_await needed.
-        co_return handle_cli_req_prelock(req, ext_params);
+        // Client request path: handle_cli_req_prelock is AsyncTask now (log_store->append is AsyncTask).
+        ASYNC_RETURN(ASYNC_AWAIT(handle_cli_req_prelock(req, ext_params)));
     }
 
     recur_lock(lock_);
@@ -824,7 +836,7 @@ raft_server::process_req(req_msg& req,
          req.get_type() == msg_type::request_vote_request ||
          req.get_type() == msg_type::install_snapshot_request ) {
         // we allow the server to be continue after term updated to save a round message
-        bool term_updated = update_term(req.get_term());
+        bool term_updated = ASYNC_AWAIT(update_term(req.get_term()));
 
         if ( !im_learner_ &&
              !hb_alive_ &&
@@ -851,21 +863,21 @@ raft_server::process_req(req_msg& req,
             cb_func::ReturnCode rc =
                 ctx_->cb_func_.call(cb_func::ReceivedAppendEntriesReq, &param);
             if (rc != cb_func::ReturnCode::Ok) {
-                co_return nullptr;
+                ASYNC_RETURN(nullptr);
             }
         }
-        resp = co_await handle_append_entries(req);
+        resp = ASYNC_AWAIT(handle_append_entries(req));
         {
             cb_func::Param param(id_, leader_, req.get_src(), resp.get());
             cb_func::ReturnCode rc =
                 ctx_->cb_func_.call(cb_func::SentAppendEntriesResp, &param);
             if (rc != cb_func::ReturnCode::Ok) {
-                co_return nullptr;
+                ASYNC_RETURN(nullptr);
             }
         }
 
     } else if (req.get_type() == msg_type::request_vote_request) {
-        resp = handle_vote_req(req);
+        resp = ASYNC_AWAIT(handle_vote_req(req));
 
     } else if (req.get_type() == msg_type::pre_vote_request) {
         resp = handle_prevote_req(req);
@@ -878,10 +890,10 @@ raft_server::process_req(req_msg& req,
                                  req.get_src() );
 
     } else if (req.get_type() == msg_type::priority_change_request) {
-        resp = handle_priority_change_req(req);
+        resp = ASYNC_AWAIT(handle_priority_change_req(req));
     } else {
         // extended requests
-        resp = handle_ext_msg(req, guard);
+        resp = ASYNC_AWAIT(handle_ext_msg(req, guard));
     }
 
     if (resp) {
@@ -894,10 +906,10 @@ raft_server::process_req(req_msg& req,
               resp->get_next_idx() );
     }
 
-    co_return resp;
+    ASYNC_RETURN(resp);
 }
 
-void raft_server::reset_peer_info() {
+AsyncTask<void> raft_server::reset_peer_info() {
     ptr<cluster_config> c_config = get_config();
     auto const srv_cnt = c_config->get_servers().size();
     p_db("servers: %zu\n", srv_cnt);
@@ -908,7 +920,7 @@ void raft_server::reset_peer_info() {
             // added again (it shouldn't happen though).
             // Just return.
             p_wn("my_srv_config is NULL");
-            return;
+            ASYNC_RETURN_VOID;
         }
 
         ptr<cluster_config> my_next_config = cs_new<cluster_config>
@@ -919,7 +931,7 @@ void raft_server::reset_peer_info() {
                         ( c_config->is_async_replication() );
 
         set_config(my_next_config);
-        ctx_->state_mgr_->save_config(*my_next_config);
+        ASYNC_AWAIT(ctx_->state_mgr_->save_config(*my_next_config));
 
         // Make its local temporary log for configuration.
         // It will be rolled back and overwritten if this node
@@ -928,11 +940,12 @@ void raft_server::reset_peer_info() {
         ptr<log_entry> entry(cs_new<log_entry>(
             state_->get_term(), new_conf_buf, log_val_type::conf,
             timer_helper::get_timeofday_us()));
-        store_log_entry(entry, log_store_->next_slot()-1);
+        ASYNC_AWAIT(store_log_entry(entry, log_store_->next_slot()-1));
     }
+    ASYNC_RETURN_VOID;
 }
 
-void raft_server::handle_peer_resp(ptr<resp_msg>& resp, ptr<rpc_exception>& err) {
+AsyncTask<void> raft_server::handle_peer_resp(ptr<resp_msg>& resp, ptr<rpc_exception>& err) {
     recur_lock(lock_);
     if (err) {
         int32 peer_id = err->req()->get_dst();
@@ -967,14 +980,14 @@ void raft_server::handle_peer_resp(ptr<resp_msg>& resp, ptr<rpc_exception>& err)
         if (pp && pp->is_leave_flag_set()) {
             // If this is to-be-removed server, proceed it without
             // waiting for the response.
-            handle_join_leave_rpc_err(msg_type::leave_cluster_request, pp);
+            ASYNC_AWAIT(handle_join_leave_rpc_err(msg_type::leave_cluster_request, pp));
         }
-        return;
+        ASYNC_RETURN_VOID;
     }
 
     if (!resp.get()) {
         p_wn("empty peer response");
-        return;
+        ASYNC_RETURN_VOID;
     }
 
     p_db( "Receive a %s message from peer %d with "
@@ -1007,21 +1020,21 @@ void raft_server::handle_peer_resp(ptr<resp_msg>& resp, ptr<rpc_exception>& err)
     }
 
     if ( is_valid_msg(resp->get_type()) ) {
-        bool update_term_succ = update_term(resp->get_term());
+        bool update_term_succ = ASYNC_AWAIT(update_term(resp->get_term()));
 
         // if term is updated, no more action is required
-        if (update_term_succ) return;
+        if (update_term_succ) ASYNC_RETURN_VOID;
     }
 
     // ignore the response that with lower term for safety
     switch (resp->get_type())
     {
     case msg_type::pre_vote_response:
-        handle_prevote_resp(*resp);
+        ASYNC_AWAIT(handle_prevote_resp(*resp));
         break;
 
     case msg_type::request_vote_response:
-        handle_vote_resp(*resp);
+        ASYNC_AWAIT(handle_vote_resp(*resp));
         break;
 
     case msg_type::append_entries_response:
@@ -1029,11 +1042,11 @@ void raft_server::handle_peer_resp(ptr<resp_msg>& resp, ptr<rpc_exception>& err)
             cb_func::Param param(id_, leader_, resp->get_src(), resp.get());
             ctx_->cb_func_.call(cb_func::ReceivedAppendEntriesResp, &param);
         }
-        handle_append_entries_resp(*resp);
+        ASYNC_AWAIT(handle_append_entries_resp(*resp));
         break;
 
     case msg_type::install_snapshot_response:
-        handle_install_snapshot_resp(*resp);
+        ASYNC_AWAIT(handle_install_snapshot_resp(*resp));
         break;
 
     case msg_type::priority_change_response:
@@ -1053,16 +1066,17 @@ void raft_server::handle_peer_resp(ptr<resp_msg>& resp, ptr<rpc_exception>& err)
               msg_type_to_string(resp->get_type()).c_str() );
         break;
     }
+    ASYNC_RETURN_VOID;
 }
 
-void raft_server::send_reconnect_request() {
+AsyncTask<void> raft_server::send_reconnect_request() {
     recur_lock(lock_);
 
     if (leader_ == id_) {
         p_er("this node %d is leader, "
              "cannot send reconnect request",
              id_);
-        return;
+        ASYNC_RETURN_VOID;
     }
 
     // Find leader object.
@@ -1088,6 +1102,7 @@ void raft_server::send_reconnect_request() {
         ctx_->state_mgr_->system_exit(N22_unrecoverable_isolation);
         // LCOV_EXCL_STOP
     }
+    ASYNC_RETURN_VOID;
 }
 
 ptr<resp_msg> raft_server::handle_reconnect_req(req_msg& req) {
@@ -1147,7 +1162,7 @@ bool raft_server::reconnect_client(peer& p) {
     return false;
 }
 
-void raft_server::become_leader() {
+AsyncTask<void> raft_server::become_leader() {
     stop_election_timer();
 
     {   auto_lock(commit_ret_elems_lock_);
@@ -1199,7 +1214,7 @@ void raft_server::become_leader() {
         ulong s_idx = sm_commit_index_ + 1;
         ulong e_idx = log_store_->next_slot();
         for (ulong ii = s_idx; ii < e_idx; ++ii) {
-            ptr<log_entry> le = log_store_->entry_at(ii);
+            ptr<log_entry> le = ASYNC_AWAIT(log_store_->entry_at(ii));
             if (le->get_val_type() != log_val_type::conf) continue;
 
             p_in("found uncommitted config at %" PRIu64 ", size %zu",
@@ -1218,7 +1233,7 @@ void raft_server::become_leader() {
                 conf_buf,
                 log_val_type::conf,
                 timer_helper::get_timeofday_us() ) );
-        index_at_becoming_leader_ = store_log_entry(entry);
+        index_at_becoming_leader_ = ASYNC_AWAIT(store_log_entry(entry));
         p_in("[BECOME LEADER] appended new config at %" PRIu64,
              index_at_becoming_leader_.load());
         config_changing_ = true;
@@ -1237,21 +1252,22 @@ void raft_server::become_leader() {
     pre_vote_.no_response_failure_count_ = 0;
     data_fresh_ = true;
 
-    request_append_entries();
+    ASYNC_AWAIT(request_append_entries());
 
     if (my_priority_ == 0 && get_num_voting_members() > 1) {
         // If this member's priority is zero, this node owns a temporary
         // leadership. Let other node takeover shortly.
         p_in("[BECOME LEADER] my priority is 0, will resign shortly");
-        yield_leadership();
+        ASYNC_AWAIT(yield_leadership());
     }
+    ASYNC_RETURN_VOID;
 }
 
-bool raft_server::check_leadership_validity() {
+AsyncTask<bool> raft_server::check_leadership_validity() {
     recur_lock(lock_);
 
     if (role_ != leader)
-        return false;
+        ASYNC_RETURN(false);
 
     // Check if quorum is not responding.
     int32 num_voting_members = get_num_voting_members();
@@ -1301,28 +1317,28 @@ bool raft_server::check_leadership_validity() {
         //   since it will block the cluster doing any further actions.
         if (num_voting_members <= min_quorum_size) {
             p_wn("we cannot yield the leadership of this small cluster");
-            return true;
+            ASYNC_RETURN(true);
         }
 
         p_er("will yield the leadership of this node");
-        yield_leadership(true);
-        return false;
+        ASYNC_AWAIT(yield_leadership(true));
+        ASYNC_RETURN(false);
     }
-    return true;
+    ASYNC_RETURN(true);
 }
 
-void raft_server::check_leadership_transfer() {
+AsyncTask<void> raft_server::check_leadership_transfer() {
     ptr<raft_params> params = ctx_->get_params();
     if (!params->leadership_transfer_min_wait_time_) {
         // Transferring leadership is disabled.
         p_tr("leadership transfer is disabled");
-        return;
+        ASYNC_RETURN_VOID;
     }
     if (!leadership_transfer_timer_.timeout()) {
         // Leadership period is too short.
         p_tr("leadership period is too short: %zu ms",
              leadership_transfer_timer_.get_duration_us() / 1000);
-        return;
+        ASYNC_RETURN_VOID;
     }
 
     size_t election_lower = ctx_->get_params()->election_timeout_lower_bound_;
@@ -1347,7 +1363,7 @@ void raft_server::check_leadership_transfer() {
             p_tr("peer %d is lagging behind, %" PRIu64 " < %" PRIu64,
                  s_conf.get_id(), peer_elem->get_matched_idx(),
                  cur_commit_idx);
-            return;
+            ASYNC_RETURN_VOID;
         }
 
         uint64_t last_resp_ms = peer_elem->get_resp_timer_us() / 1000;
@@ -1355,21 +1371,21 @@ void raft_server::check_leadership_transfer() {
             // This replica is not responding.
             p_tr("peer %d is not responding, %" PRIu64 " ms ago",
                  s_conf.get_id(), last_resp_ms);
-            return;
+            ASYNC_RETURN_VOID;
         }
     }
 
     if (my_priority_ >= max_priority || successor_id == -1) {
         // This leader already has the highest priority.
         p_tr("my priority %d is already the highest", my_priority_);
-        return;
+        ASYNC_RETURN_VOID;
     }
 
     if (!state_machine_->allow_leadership_transfer()) {
         // Although all conditions are met,
         // user does not want to transfer the leadership.
         p_tr("state machine does not allow leadership transfer");
-        return;
+        ASYNC_RETURN_VOID;
     }
 
     p_in( "going to transfer leadership to %d, "
@@ -1377,22 +1393,23 @@ void raft_server::check_leadership_transfer() {
           "has been leader for %" PRIu64 " sec",
           successor_id, my_priority_, max_priority,
           leadership_transfer_timer_.get_sec() );
-    yield_leadership(false, successor_id);
+    ASYNC_AWAIT(yield_leadership(false, successor_id));
+    ASYNC_RETURN_VOID;
 }
 
-void raft_server::yield_leadership(bool immediate_yield,
-                                   int successor_id)
+AsyncTask<void> raft_server::yield_leadership(bool immediate_yield,
+                                              int successor_id)
 {
     // Leader reelection is already happening.
-    if (write_paused_) return;
+    if (write_paused_) ASYNC_RETURN_VOID;
 
     // Not a leader, do nothing.
-    if (id_ != leader_) return;
+    if (id_ != leader_) ASYNC_RETURN_VOID;
 
     // This node is the only node, do nothing.
     if (get_num_voting_members() <= 1) {
         p_er("this node is the only node in the cluster, will do nothing");
-        return;
+        ASYNC_RETURN_VOID;
     }
 
     // Callback if necessary.
@@ -1403,7 +1420,7 @@ void raft_server::yield_leadership(bool immediate_yield,
     // If callback function decided to refuse this request, return here.
     if (cb_ret != cb_func::Ok) {
         p_in("[RESIGNATION REQUEST] refused by callback function");
-        return;
+        ASYNC_RETURN_VOID;
     }
 
     recur_lock(lock_);
@@ -1411,10 +1428,10 @@ void raft_server::yield_leadership(bool immediate_yield,
     if (immediate_yield) {
         p_in("got immediate re-elect request, resign now");
         leader_ = -1;
-        become_follower();
+        ASYNC_AWAIT(become_follower());
         // Clear live flag to avoid pre-vote rejection.
         hb_alive_ = false;
-        return;
+        ASYNC_RETURN_VOID;
     }
 
     // Not immediate yield, nominate the successor.
@@ -1486,17 +1503,18 @@ void raft_server::yield_leadership(bool immediate_yield,
     reelection_timer_.set_duration_ms
                       ( ctx_->get_params()->election_timeout_upper_bound_ );
     reelection_timer_.reset();
+    ASYNC_RETURN_VOID;
 }
 
-bool raft_server::request_leadership() {
+AsyncTask<bool> raft_server::request_leadership() {
     // If this server is already a leader, do nothing.
     if (id_ == leader_ || is_leader()) {
         p_er("cannot request leadership: this server is already a leader");
-        return false;
+        ASYNC_RETURN(false);
     }
     if (leader_ == -1) {
         p_er("cannot request leadership: cannot find leader");
-        return false;
+        ASYNC_RETURN(false);
     }
 
     recur_lock(lock_);
@@ -1504,17 +1522,18 @@ bool raft_server::request_leadership() {
     if (entry == peers_.end()) {
         p_er("cannot request leadership: cannot find peer for "
              "leader id %d", leader_.load());
-        return false;
+        ASYNC_RETURN(false);
     }
     ptr<peer> pp = entry->second;
 
     // Send resignation message to the follower.
+    ulong rl_last_log_idx = log_store_->next_slot() - 1;
     ptr<req_msg> req = cs_new<req_msg>
                        ( state_->get_term(),
                          msg_type::custom_notification_request,
                          id_, leader_,
-                         term_for_log(log_store_->next_slot() - 1),
-                         log_store_->next_slot() - 1,
+                         ASYNC_AWAIT(term_for_log(rl_last_log_idx)),
+                         rl_last_log_idx,
                          quick_commit_index_.load() );
 
     // Create a notification.
@@ -1529,13 +1548,13 @@ bool raft_server::request_leadership() {
     req->log_entries().push_back(custom_noti_le);
     pp->send_req(pp, req, resp_handler_);
     p_in("sent leadership request to leader %d", leader_.load());
-    return true;
+    ASYNC_RETURN(true);
 }
 
-void raft_server::become_follower() {
+AsyncTask<void> raft_server::become_follower() {
     // stop hb for all peers
     p_in("[BECOME FOLLOWER] term %" PRIu64 "", state_->get_term());
-    {   std::lock_guard<std::recursive_mutex> ll(cli_lock_);
+    {   auto ll = ASYNC_AWAIT(cli_lock_.co_scoped_lock());
         for (peer_itor it = peers_.begin(); it != peers_.end(); ++it) {
             it->second->enable_hb(false);
             it->second->reset_stream();
@@ -1576,10 +1595,11 @@ void raft_server::become_follower() {
         //       executed regardless of the role.
     }
 
-    restart_election_timer();
+    ASYNC_AWAIT(restart_election_timer());
+    ASYNC_RETURN_VOID;
 }
 
-bool raft_server::update_term(ulong term) {
+AsyncTask<bool> raft_server::update_term(ulong term) {
     if (term > state_->get_term()) {
         {
             // NOTE:
@@ -1596,7 +1616,7 @@ bool raft_server::update_term(ulong term) {
             //
             //   To avoid this issue, we acquire `cli_lock_`,
             //   and change `role_` first before setting the term.
-            std::lock_guard<std::recursive_mutex> ll(cli_lock_);
+            auto ll = ASYNC_AWAIT(cli_lock_.co_scoped_lock());
             role_ = srv_role::follower;
             state_->set_term(term);
         }
@@ -1605,38 +1625,38 @@ bool raft_server::update_term(ulong term) {
         election_completed_ = false;
         votes_granted_ = 0;
         votes_responded_ = 0;
-        ctx_->state_mgr_->save_state(*state_);
-        become_follower();
-        return true;
+        ASYNC_AWAIT(ctx_->state_mgr_->save_state(*state_));
+        ASYNC_AWAIT(become_follower());
+        ASYNC_RETURN(true);
     }
-    return false;
+    ASYNC_RETURN(false);
 }
 
-ptr<resp_msg> raft_server::handle_ext_msg(req_msg& req, std::unique_lock<std::recursive_mutex>& guard) {
+AsyncTask<ptr<resp_msg>> raft_server::handle_ext_msg(req_msg& req, RecursiveCoroMutex::Guard& guard) {
     switch (req.get_type()) {
     case msg_type::add_server_request:
-        return handle_add_srv_req(req);
+        ASYNC_RETURN(ASYNC_AWAIT(handle_add_srv_req(req)));
 
     case msg_type::remove_server_request:
-        return handle_rm_srv_req(req);
+        ASYNC_RETURN(ASYNC_AWAIT(handle_rm_srv_req(req)));
 
     case msg_type::sync_log_request:
-        return handle_log_sync_req(req);
+        ASYNC_RETURN(ASYNC_AWAIT(handle_log_sync_req(req)));
 
     case msg_type::join_cluster_request:
-        return handle_join_cluster_req(req);
+        ASYNC_RETURN(ASYNC_AWAIT(handle_join_cluster_req(req)));
 
     case msg_type::leave_cluster_request:
-        return handle_leave_cluster_req(req);
+        ASYNC_RETURN(ASYNC_AWAIT(handle_leave_cluster_req(req)));
 
     case msg_type::install_snapshot_request:
-        return handle_install_snapshot_req(req, guard);
+        ASYNC_RETURN(ASYNC_AWAIT(handle_install_snapshot_req(req, guard)));
 
     case msg_type::reconnect_request:
-        return handle_reconnect_req(req);
+        ASYNC_RETURN(handle_reconnect_req(req));
 
     case msg_type::custom_notification_request:
-        return handle_custom_notification_req(req);
+        ASYNC_RETURN(ASYNC_AWAIT(handle_custom_notification_req(req)));
 
     default:
         p_er( "received request: %s, ignore it",
@@ -1644,14 +1664,14 @@ ptr<resp_msg> raft_server::handle_ext_msg(req_msg& req, std::unique_lock<std::re
         break;
     }
 
-    return ptr<resp_msg>();
+    ASYNC_RETURN(ptr<resp_msg>());
 }
 
-void raft_server::handle_ext_resp(ptr<resp_msg>& resp, ptr<rpc_exception>& err) {
+AsyncTask<void> raft_server::handle_ext_resp(ptr<resp_msg>& resp, ptr<rpc_exception>& err) {
     recur_lock(lock_);
     if (err) {
-        handle_ext_resp_err(*err);
-        return;
+        ASYNC_AWAIT(handle_ext_resp_err(*err));
+        ASYNC_RETURN_VOID;
     }
     p_db("type: %d, err %p\n", (int)resp->get_type(), err.get());
 
@@ -1666,19 +1686,19 @@ void raft_server::handle_ext_resp(ptr<resp_msg>& resp, ptr<rpc_exception>& err) 
     switch (resp->get_type())
     {
     case msg_type::sync_log_response:
-        handle_log_sync_resp(*resp);
+        ASYNC_AWAIT(handle_log_sync_resp(*resp));
         break;
 
     case msg_type::join_cluster_response:
-        handle_join_cluster_resp(*resp);
+        ASYNC_AWAIT(handle_join_cluster_resp(*resp));
         break;
 
     case msg_type::leave_cluster_response:
-        handle_leave_cluster_resp(*resp);
+        ASYNC_AWAIT(handle_leave_cluster_resp(*resp));
         break;
 
     case msg_type::install_snapshot_response:
-        handle_install_snapshot_resp_new_member(*resp);
+        ASYNC_AWAIT(handle_install_snapshot_resp_new_member(*resp));
         break;
 
     case msg_type::reconnect_response:
@@ -1690,9 +1710,10 @@ void raft_server::handle_ext_resp(ptr<resp_msg>& resp, ptr<rpc_exception>& err) 
               msg_type_to_string(resp->get_type()).c_str() );
         break;
     }
+    ASYNC_RETURN_VOID;
 }
 
-void raft_server::handle_ext_resp_err(rpc_exception& err) {
+AsyncTask<void> raft_server::handle_ext_resp_err(rpc_exception& err) {
     ptr<req_msg> req = err.req();
     p_in( "receive an rpc error response from peer server, %s %d",
           err.what(), req->get_type() );
@@ -1713,7 +1734,7 @@ void raft_server::handle_ext_resp_err(rpc_exception& err) {
     if ( req->get_type() != msg_type::sync_log_request     &&
          req->get_type() != msg_type::join_cluster_request &&
          req->get_type() != msg_type::leave_cluster_request ) {
-        return;
+        ASYNC_RETURN_VOID;
     }
 
     ptr<peer> p;
@@ -1727,10 +1748,10 @@ void raft_server::handle_ext_resp_err(rpc_exception& err) {
     } else {
         p = srv_to_join_;
     }
-    if (!p) return;
+    if (!p) ASYNC_RETURN_VOID;
 
     if (p->get_current_hb_interval() >= ctx_->get_params()->max_hb_interval()) {
-        handle_join_leave_rpc_err(t_msg, p);
+        ASYNC_AWAIT(handle_join_leave_rpc_err(t_msg, p));
 
     } else {
         // reuse the heartbeat interval value to indicate
@@ -1743,6 +1764,7 @@ void raft_server::handle_ext_resp_err(rpc_exception& err) {
         ptr<delayed_task> task(cs_new<timer_task<void>>(exec));
         schedule_task(task, p->get_current_hb_interval());
     }
+    ASYNC_RETURN_VOID;
 }
 
 void raft_server::on_retryable_req_err(ptr<peer>& p, ptr<req_msg>& req) {
@@ -1756,37 +1778,49 @@ void raft_server::on_retryable_req_err(ptr<peer>& p, ptr<req_msg>& req) {
     }
 }
 
-ulong raft_server::term_for_log(ulong log_idx) {
+std::optional<ulong> raft_server::try_term_for_log(ulong log_idx) {
     if (log_idx == 0) {
         return 0L;
     }
-
     if (log_idx >= log_store_->start_index()) {
-        return log_store_->term_at(log_idx);
+        // In log_store range — sync only on cache hit; nullopt on miss so caller falls to slow path.
+        return log_store_->try_term_at(log_idx);
     }
-
+    // Snapshot region.  state_machine::last_snapshot() and snapshot::get_last_log_term() are sync in-memory
+    // accessors — cheap on the hot path.  Only report a hit when log_idx exactly matches the snapshot boundary;
+    // any mismatch (bad log_idx) falls to the slow path which owns the warning logging.
     ptr<snapshot> last_snapshot(state_machine_->last_snapshot());
-    if ( !last_snapshot || log_idx != last_snapshot->get_last_log_idx() ) {
-        static timer_helper bad_log_timer(1000000, true);
-        int log_lv = bad_log_timer.timeout_and_reset() ? L_ERROR : L_TRACE;
-
-        p_lv(log_lv, "bad log_idx %" PRIu64 " for retrieving the term value, "
-             "will ignore this log req", log_idx);
-        if (last_snapshot) {
-            p_lv(log_lv, "last snapshot %p, log_idx %" PRIu64
-                 ", snapshot last_log_idx %" PRIu64 "\n",
-                 last_snapshot.get(), log_idx, last_snapshot->get_last_log_idx());
-        }
-        p_lv(log_lv, "log_store_->start_index() %" PRIu64, log_store_->start_index());
-        //ctx_->state_mgr_->system_exit(raft_err::N19_bad_log_idx_for_term);
-        //_sys_exit(-1);
-        return 0L;
+    if (last_snapshot && log_idx == last_snapshot->get_last_log_idx()) {
+        return last_snapshot->get_last_log_term();
     }
-
-    return last_snapshot->get_last_log_term();
+    return std::nullopt;
 }
 
-void raft_server::set_user_ctx(const std::string& ctx) {
+AsyncTask<ulong> raft_server::term_for_log(ulong log_idx) {
+    // Fast path first — covers log_idx == 0, cached log_store entries, and exact snapshot-boundary hits.
+    if (auto v = try_term_for_log(log_idx)) {
+        ASYNC_RETURN(*v);
+    }
+    // Cache miss inside the log_store range — do the actual async read.
+    if (log_idx >= log_store_->start_index()) {
+        ASYNC_RETURN(ASYNC_AWAIT(log_store_->term_at(log_idx)));
+    }
+    // Snapshot region but log_idx doesn't match the snapshot's last_log_idx — bad request.  Log and return 0.
+    ptr<snapshot> last_snapshot(state_machine_->last_snapshot());
+    static timer_helper bad_log_timer(1000000, true);
+    int log_lv = bad_log_timer.timeout_and_reset() ? L_ERROR : L_TRACE;
+    p_lv(log_lv, "bad log_idx %" PRIu64 " for retrieving the term value, "
+         "will ignore this log req", log_idx);
+    if (last_snapshot) {
+        p_lv(log_lv, "last snapshot %p, log_idx %" PRIu64
+             ", snapshot last_log_idx %" PRIu64 "\n",
+             last_snapshot.get(), log_idx, last_snapshot->get_last_log_idx());
+    }
+    p_lv(log_lv, "log_store_->start_index() %" PRIu64, log_store_->start_index());
+    ASYNC_RETURN(0L);
+}
+
+AsyncTask<void> raft_server::set_user_ctx(const std::string& ctx) {
     // Clone current cluster config.
     ptr<cluster_config> c_conf = get_config();
     ptr<buffer> enc_conf = c_conf->serialize();
@@ -1802,8 +1836,9 @@ void raft_server::set_user_ctx(const std::string& ctx) {
                              new_conf_buf,
                              log_val_type::conf,
                              timer_helper::get_timeofday_us() );
-    store_log_entry(entry);
-    request_append_entries();
+    ASYNC_AWAIT(store_log_entry(entry));
+    ASYNC_AWAIT(request_append_entries());
+    ASYNC_RETURN_VOID;
 }
 
 std::string raft_server::get_user_ctx() const {
@@ -1847,10 +1882,10 @@ void raft_server::get_srv_config_all
     for (auto& entry: servers) configs_out.push_back(entry);
 }
 
-bool raft_server::update_srv_config(const srv_config& new_config) {
+AsyncTask<bool> raft_server::update_srv_config(const srv_config& new_config) {
     if (!is_leader()) {
         p_er("cannot update server config: this node is not a leader");
-        return false;
+        ASYNC_RETURN(false);
     }
 
     // Clone current cluster config.
@@ -1867,14 +1902,14 @@ bool raft_server::update_srv_config(const srv_config& new_config) {
     if (!prev_srv_config) {
         p_er("cannot update server config: server %d does not exist",
              new_config.get_id());
-        return false;
+        ASYNC_RETURN(false);
     }
 
     if (prev_srv_config->is_new_joiner()) {
         // If this server is a new joiner, we cannot update it.
         p_er("cannot update server config: server %d is a new joiner",
              new_config.get_id());
-        return false;
+        ASYNC_RETURN(false);
     }
 
     if (prev_srv_config->get_endpoint() != new_config.get_endpoint()) {
@@ -1884,7 +1919,7 @@ bool raft_server::update_srv_config(const srv_config& new_config) {
              new_config.get_id(),
              prev_srv_config->get_endpoint().c_str(),
              new_config.get_endpoint().c_str());
-        return false;
+        ASYNC_RETURN(false);
     }
 
     auto enc_new_config = new_config.serialize();
@@ -1903,33 +1938,33 @@ bool raft_server::update_srv_config(const srv_config& new_config) {
                              new_conf_buf,
                              log_val_type::conf,
                              timer_helper::get_timeofday_us() );
-    store_log_entry(entry);
-    request_append_entries();
+    ASYNC_AWAIT(store_log_entry(entry));
+    ASYNC_AWAIT(request_append_entries());
 
     p_in("appended new server config for server %d",
          new_config.get_id());
 
-    return true;
+    ASYNC_RETURN(true);
 }
 
-raft_server::peer_info raft_server::get_peer_info(int32 srv_id) const {
-    if (!is_leader()) return peer_info();
+AsyncTask<raft_server::peer_info> raft_server::get_peer_info(int32 srv_id) const {
+    if (!is_leader()) ASYNC_RETURN(peer_info());
 
     recur_lock(lock_);
     auto entry = peers_.find(srv_id);
-    if (entry == peers_.end()) return peer_info();
+    if (entry == peers_.end()) ASYNC_RETURN(peer_info());
 
     peer_info ret;
     ptr<peer> pp = entry->second;
     ret.id_ = pp->get_id();
     ret.last_log_idx_ = pp->get_last_accepted_log_idx();
     ret.last_succ_resp_us_ = pp->get_resp_timer_us();
-    return ret;
+    ASYNC_RETURN(ret);
 }
 
-std::vector<raft_server::peer_info> raft_server::get_peer_info_all() const {
+AsyncTask<std::vector<raft_server::peer_info>> raft_server::get_peer_info_all() const {
     std::vector<raft_server::peer_info> ret;
-    if (!is_leader()) return ret;
+    if (!is_leader()) ASYNC_RETURN(ret);
 
     recur_lock(lock_);
     for (auto entry: peers_) {
@@ -1940,7 +1975,7 @@ std::vector<raft_server::peer_info> raft_server::get_peer_info_all() const {
         pi.last_succ_resp_us_ = pp->get_resp_timer_us();
         ret.push_back(pi);
     }
-    return ret;
+    ASYNC_RETURN(ret);
 }
 
 ptr<cluster_config> raft_server::get_config() const {
@@ -1966,19 +2001,19 @@ void raft_server::set_last_snapshot(const ptr<snapshot>& new_snapshot) {
     last_snapshot_ = new_snapshot;
 }
 
-ulong raft_server::store_log_entry(ptr<log_entry>& entry, ulong index) {
+AsyncTask<ulong> raft_server::store_log_entry(ptr<log_entry>& entry, ulong index) {
     ulong log_index = index;
     if (index == 0) {
-        log_index = log_store_->append(entry);
+        log_index = ASYNC_AWAIT(log_store_->append(entry));
     } else {
-        log_store_->write_at(log_index, entry);
+        ASYNC_AWAIT(log_store_->write_at(log_index, entry));
     }
 
     if ( entry->get_val_type() == log_val_type::conf ) {
         // Force persistence of config_change logs to guarantee the durability of
         // cluster membership change log entries.  Losing cluster membership log
         // entries may lead to split brain.
-        if ( !log_store_->flush() ) {
+        if ( !ASYNC_AWAIT(log_store_->flush()) ) {
             // LCOV_EXCL_START
             p_ft("log store flush failed");
             ctx_->state_mgr_->system_exit(N21_log_flush_failed);
@@ -2017,11 +2052,11 @@ ulong raft_server::store_log_entry(ptr<log_entry>& entry, ulong index) {
             recur_lock(cli_lock_);
 
             // Need to progress precommit index for config.
-            try_update_precommit_index(log_index);
+            ASYNC_AWAIT(try_update_precommit_index(log_index));
         }
     }
 
-    return log_index;
+    ASYNC_RETURN(log_index);
 }
 
 CbReturnCode raft_server::invoke_callback( cb_func::Type type,
@@ -2031,10 +2066,11 @@ CbReturnCode raft_server::invoke_callback( cb_func::Type type,
     return rc;
 }
 
-void raft_server::set_inc_term_func(srv_state::inc_term_func func) {
+AsyncTask<void> raft_server::set_inc_term_func(srv_state::inc_term_func func) {
     recur_lock(lock_);
-    if (!state_) return;
+    if (!state_) ASYNC_RETURN_VOID;
     state_->set_inc_term_func(func);
+    ASYNC_RETURN_VOID;
 }
 
 raft_server::limits raft_server::get_raft_limits() {
@@ -2045,16 +2081,19 @@ void raft_server::set_raft_limits(const raft_server::limits& new_limits) {
     raft_limits_ = new_limits;
 }
 
-void raft_server::check_overall_status() {
-    check_leadership_transfer();
+AsyncTask<void> raft_server::check_overall_status() {
+    ASYNC_AWAIT(check_leadership_transfer());
+    ASYNC_RETURN_VOID;
 }
 
+#ifndef NURAFT_CORO_MODE
 global_mgr* raft_server::get_global_mgr() const {
     if (ctx_->custom_global_mgr_ != nullptr) {
         return ctx_->custom_global_mgr_;
     }
     return nuraft_global_mgr::get_instance();
 }
+#endif
 
 bool raft_server::set_self_mark_down(bool to) {
     if (is_leader()) {
@@ -2072,12 +2111,12 @@ bool raft_server::set_self_mark_down(bool to) {
     return old;
 }
 
-bool raft_server::is_part_of_full_consensus() {
+AsyncTask<bool> raft_server::is_part_of_full_consensus() {
     if (self_mark_down_ ||
         excluded_from_the_quorum_ ||
         !initialized_ ||
         stopping_) {
-        return false;
+        ASYNC_RETURN(false);
     }
     const auto& params = get_current_params();
 
@@ -2097,11 +2136,11 @@ bool raft_server::is_part_of_full_consensus() {
             // But that new leader may not reach a full consensus yet,
             // because leader's markdown interval is longer than
             // follower's markdown interval.
-            return false;
+            ASYNC_RETURN(false);
         }
 
         // Valid leadership, we are part of full consensus.
-        return true;
+        ASYNC_RETURN(true);
     }
 
     // Follower.
@@ -2110,9 +2149,9 @@ bool raft_server::is_part_of_full_consensus() {
             raft_limits_.full_consensus_follower_limit_) {
         // If we have not received any append entries request for
         // the configured time, we are not part of the full consensus.
-        return false;
+        ASYNC_RETURN(false);
     }
-    return true;
+    ASYNC_RETURN(true);
 }
 
 bool raft_server::is_excluded_by_leader() {

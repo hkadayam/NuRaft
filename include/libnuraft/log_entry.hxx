@@ -22,11 +22,10 @@ limitations under the License.
 #define _LOG_ENTRY_HXX_
 
 #include "basic_types.hxx"
+#include "async_compat.hxx"
 #include "buffer.hxx"
 #include "log_val_type.hxx"
 #include "ptr.hxx"
-
-#include <folly/small_vector.h>
 
 #include <cstdint>
 #include <cstring>
@@ -43,10 +42,10 @@ extern "C" uint32_t crc32_8(const void* data, size_t len, uint32_t prev_value);
 
 namespace nuraft {
 
-// Chain type for log_entry's bufs_. bufs_[0] is always the 9-byte [term | val_type] header (auto-allocated
-// by composing ctors); bufs_[1..] are value parts. small_vector with 4 inline slots avoids heap allocation
-// for the common case (header + 1-3 value parts).
-using log_entry_chain = folly::small_vector< ptr<buffer>, 4 >;
+// Chain type for log_entry's bufs_.  bufs_[0] is always the 9-byte [term | val_type] header (auto-allocated
+// by composing ctors); bufs_[1..] are value parts.  SmallVec picks the leanest small-vector already in the
+// current dep graph (see async_compat.hxx); 4 inline slots cover the common case (header + 1-3 value parts).
+using log_entry_chain = SmallVec< ptr<buffer>, 4 >;
 
 class log_entry {
 public:
@@ -186,12 +185,33 @@ public:
     // chain to state_machine::commit_ext_chained.
     log_entry_chain const& bufs() const { return bufs_; }
 
-    // Sum of all chain parts (including the 9-byte header). Used on the wire as the per-entry payload
-    // length the decoder reads to take_ownership over the contiguous region.
+    // Value-only view of the chain.  Composed form: returns bufs_[1..] (skips the 9-byte header at bufs_[0]).
+    // from_serialized form: returns a single-element chain wrapping the value portion of bufs_[0] at offset
+    // kHdrSize (zero-copy — aliases into the original blob with shared ownership).  Callers that only need
+    // value bytes (e.g., handle_commit → state_machine::commit_ext_chained) use this instead of `bufs()`.
+    log_entry_chain value_bufs() const {
+        if (bufs_.size() == 1) {
+            auto vv = get_value_view();
+            log_entry_chain out;
+            if (vv && vv->size() > 0) { out.push_back(vv); }
+            return out;
+        }
+        log_entry_chain out;
+        for (size_t i = 1; i < bufs_.size(); ++i) { out.push_back(bufs_[i]); }
+        return out;
+    }
+
+    // Value byte count (matches upstream `buff_->size()` semantic).  Excludes the 9-byte header; wire framing
+    // uses `kHdrSize + total_size()` when it needs the on-wire size.  Form-agnostic: from_serialized skips the
+    // first kHdrSize bytes of bufs_[0]; composed skips bufs_[0] and sums bufs_[1..].
     size_t total_size() const {
+        if (bufs_.size() == 1) {
+            auto& b = bufs_[0];
+            return (b && b->size() > kHdrSize) ? (b->size() - kHdrSize) : 0;
+        }
         size_t total = 0;
-        for (auto& b : bufs_) {
-            if (b) { total += b->size(); }
+        for (size_t i = 1; i < bufs_.size(); ++i) {
+            if (bufs_[i]) { total += bufs_[i]->size(); }
         }
         return total;
     }
@@ -244,6 +264,10 @@ public:
     uint32_t get_crc32() const { return crc32_; }
     void set_crc32(uint32_t crc) { crc32_ = crc; }
 
+    // Compute the CRC over the current chain contents (hdr + all value parts).  Wire-side receivers use this
+    // to verify the CRC that was sent alongside the entry (see asio_service.cxx CRC-on-payload path).
+    uint32_t computed_crc32() const { return compute_chain_crc(); }
+
     // Optional side buffer the storage subsystem can attach to an entry. log_entry itself does NOT
     // interpret these bytes — they ride alongside as an opaque per-entry slot.
     ptr<buffer> private_buf() const { return private_buf_; }
@@ -257,9 +281,19 @@ private:
     }
 
     uint32_t compute_chain_crc() const {
+        // CRC covers value bytes only (matches upstream nuraft's `crc32_8(buff_->data_begin(), buff_->size(), 0)`
+        // and the wire-side receiver in asio_service.cxx).  Form-agnostic: from_serialized form skips the first
+        // kHdrSize bytes of bufs_[0]; composed form iterates bufs_[1..].
         uint32_t c = 0;
-        for (auto& b : bufs_) {
-            if (b) { c = crc32_8(b->data_begin(), b->size(), c); }
+        if (bufs_.size() == 1) {
+            auto& b = bufs_[0];
+            if (b && b->size() > kHdrSize) {
+                c = crc32_8(b->data_begin() + kHdrSize, b->size() - kHdrSize, 0);
+            }
+        } else {
+            for (size_t i = 1; i < bufs_.size(); ++i) {
+                if (bufs_[i]) { c = crc32_8(bufs_[i]->data_begin(), bufs_[i]->size(), c); }
+            }
         }
         return c;
     }

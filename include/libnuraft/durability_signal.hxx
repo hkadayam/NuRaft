@@ -21,10 +21,8 @@ limitations under the License.
 #ifndef _DURABILITY_SIGNAL_HXX_
 #define _DURABILITY_SIGNAL_HXX_
 
+#include "async_compat.hxx"
 #include "basic_types.hxx"
-
-#include <folly/coro/Baton.h>
-#include <folly/coro/Task.h>
 
 #include <atomic>
 #include <memory>
@@ -53,7 +51,7 @@ public:
     /**
      * Suspend until `last_durable_ >= target_lsn`. Fast path returns without suspending if already durable.
      */
-    folly::coro::Task<void> wait_until(ulong target_lsn);
+    AsyncTask<void> wait_until(ulong target_lsn);
 
     /**
      * Advance the durable LSN and wake every waiter whose target is <= new_durable_lsn. A call with a value not
@@ -74,7 +72,7 @@ public:
 private:
     struct waiter {
         ulong target;
-        folly::coro::Baton baton;
+        Baton baton;
     };
 
     mutable std::mutex mtx_;

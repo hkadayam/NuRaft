@@ -242,7 +242,7 @@ AsyncTask<ptr<resp_msg>> raft_server::handle_resignation_request
     }
     p_in("[RESIGNATION REQUEST] got request");
 
-    yield_leadership(false, req.get_src());
+    ASYNC_AWAIT(yield_leadership(false, req.get_src()));
     ASYNC_RETURN(resp);
 }
 

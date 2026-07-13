@@ -37,6 +37,11 @@ class asio_service;
 class logger;
 class raft_server;
 
+// nuraft_global_mgr is a legacy shared-thread-pool design that predates the coroutine retrofit.  It is compiled
+// only in sync mode.  In async mode (NURAFT_CORO_MODE) the per-raft_server main_executor_ already provides
+// executor sharing across groups, so the entire nuraft_global_mgr surface is excised at compile time.
+#ifndef NURAFT_CORO_MODE
+
 class global_mgr {
     __interface_body__(global_mgr);
 
@@ -265,6 +270,8 @@ private:
      */
     std::mutex append_queue_lock_;
 };
+
+#endif // NURAFT_CORO_MODE
 
 } // namespace nuraft;
 

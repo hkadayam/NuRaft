@@ -209,8 +209,19 @@ int snapshot_sync_req_zero_buffer_test(bool done) {
     return 0;
 }
 
+// CRC covers value bytes only (matches log_entry::compute_chain_crc / upstream nuraft).
+[[maybe_unused]] static uint32_t expected_entry_crc(ulong /*term*/,
+                                                     log_val_type /*vtype*/,
+                                                     std::vector<ptr<buffer>> const& values) {
+    uint32_t c = 0;
+    for (auto& v : values) {
+        if (v) { c = crc32_8(v->data_begin(), v->size(), c); }
+    }
+    return c;
+}
+
 int log_entry_test() {
-    // Single-buffer ctor — basic accessors + crc.
+    // Single-buffer ctor — basic accessors + crc.  bufs_ is [hdr, data]; total_size and CRC cover the whole chain.
     ptr<buffer> data = buffer::alloc(24 + rnd() % 100);
     for (size_t i = 0; i < data->size(); ++i) {
         data->put( static_cast<byte>( rnd() % 255 ) );
@@ -221,26 +232,31 @@ int log_entry_test() {
 
     CHK_EQ(entry->get_term(), term);
     CHK_EQ(entry->get_val_type(), vtype);
-    CHK_EQ(entry->bufs().size(), 1u);
+    CHK_EQ(entry->bufs().size(), 2u);
     CHK_EQ(entry->total_size(), data->size());
     CHK_TRUE(entry->has_crc32());
-    CHK_EQ(entry->get_crc32(), crc32_8(data->data_begin(), data->size(), 0));
-    // get_buf() / get_buf_ptr() should return the single buffer without coalescing.
-    CHK_EQ(&entry->get_buf(), data.get());
-    CHK_EQ(entry->get_buf_ptr().get(), data.get());
+    CHK_EQ(entry->get_crc32(), expected_entry_crc(term, vtype, {data}));
+    // get_buf() / get_buf_ptr() return the value view — a coalesced buffer (not necessarily the same instance
+    // as `data`), whose bytes are the value part in order.
+    buffer& value_view = entry->get_buf();
+    CHK_EQ(value_view.size(), data->size());
+    data->pos(0); value_view.pos(0);
+    for (size_t i = 0; i < data->size(); ++i) {
+        CHK_EQ(value_view.get_byte(), data->get_byte());
+    }
+    CHK_TRUE(entry->get_buf_ptr().get() != nullptr);
 
-    // change_buf — crc must be recomputed over the new bytes.
+    // change_buf — crc must be recomputed over hdr + new bytes.
     ptr<buffer> data2 = buffer::alloc(24 + rnd() % 100);
     for (size_t i = 0; i < data2->size(); ++i) {
         data2->put(static_cast<byte>( rnd() % 255) );
     }
-    uint32_t new_crc = crc32_8(data2->data_begin(), data2->size(), 0);
+    uint32_t new_crc = expected_entry_crc(term, vtype, {data2});
     entry->change_buf(data2);
     CHK_EQ(entry->total_size(), data2->size());
     CHK_EQ(new_crc, entry->get_crc32());
 
-    // Chain ctor — multi-part payload. Verify total_size, bufs() membership, and that get_buf() coalesces
-    // the chain into a contiguous buffer with the same bytes in order.
+    // Chain ctor — multi-part payload. bufs_ is [hdr, a, b, c]; total_size and CRC cover the whole chain.
     ptr<buffer> a = buffer::alloc(7);
     ptr<buffer> b = buffer::alloc(11);
     ptr<buffer> c = buffer::alloc(5);
@@ -250,7 +266,7 @@ int log_entry_test() {
     std::vector< ptr<buffer> > parts{a, b, c};
     ptr<log_entry> chained = cs_new<log_entry>(term, parts, vtype);
 
-    CHK_EQ(chained->bufs().size(), 3u);
+    CHK_EQ(chained->bufs().size(), 4u);
     CHK_EQ(chained->total_size(), a->size() + b->size() + c->size());
 
     // Force a coalesce via get_buf() and verify the bytes line up.

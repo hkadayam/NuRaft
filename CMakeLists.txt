@@ -11,6 +11,9 @@ option(USE_PTHREAD_EXIT "Call pthread_exit on server threads" OFF)
 option(ADDRESS_SANITIZER "Enable address sanitizer" OFF)
 option(THREAD_SANITIZER "Enable thread sanitizer" OFF)
 option(BUILD_EXAMPLES "Build examples" ON)
+# Turns on the coroutine API surface (folly::coro::Task-returning signatures + AsyncTask compat layer wired to
+# folly primitives).  Off = sync mode; AsyncTask<T> collapses to T, Baton wraps EventAwaiter, etc.
+option(NURAFT_CORO_MODE "Enable coroutine-mode API surface" OFF)
 
 # Coro branch requires C++20 for folly::coro::Task. If a higher standard is requested by a parent project we honor
 # that, but never fall below 20.
@@ -190,18 +193,21 @@ else()
     endif()
 endif(WITH_CONAN)
 
-# === Folly (coro branch) ===
-# This branch makes hot-path raft APIs (state_machine::commit_ext, pre_commit_ext;
-# raft_server::handle_append_entries; raft_server::append_entries) return
-# folly::coro::Task<>. Folly is therefore required regardless of build mode.
-# folly::Executor and folly::coro::Baton headers are reached through this target.
-find_package(folly REQUIRED)
-
+# === Folly (async mode only) ===
+# folly::coro::Task, folly::coro::Baton, folly::Executor::KeepAlive and folly::small_vector are used only when
+# NURAFT_CORO_MODE is on.  Sync builds route small_vector through boost::container (or std::vector fallback)
+# and use EventAwaiter/std::thread from async_compat.hxx's sync branch — no folly link/header dep.
 set(LIBRARIES
     ${LIBSSL}
     ${LIBCRYPTO}
-    ${LIBBOOST_SYSTEM}
-    folly::folly)
+    ${LIBBOOST_SYSTEM})
+
+if(NURAFT_CORO_MODE)
+    message(STATUS "Building with NURAFT_CORO_MODE — coroutine API surface enabled")
+    add_compile_definitions(NURAFT_CORO_MODE)
+    find_package(folly REQUIRED)
+    list(APPEND LIBRARIES folly::folly)
+endif()
 
 # === Compiler flags ===
 option(USE_PTHREAD_EXIT "Call pthread_exit on server threads" OFF)

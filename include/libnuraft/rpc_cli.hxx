@@ -37,7 +37,11 @@ class resp_msg;
 
 using rpc_result = async_result<ptr<resp_msg>, ptr<rpc_exception>>;
 
-using rpc_handler = std::function< AsyncTask< void >(ptr< resp_msg >&, ptr< rpc_exception >&) >;
+// rpc_handler is a plain void-returning callback.  It is invoked from the transport thread (asio io_context)
+// when an outbound RPC completes.  Any coroutine work started in response (e.g., raft_server::handle_peer_resp)
+// is fire-and-forget dispatched by the handler body itself onto the raft_server's main_executor_ — the transport
+// side never sees a Task and never has to schedule one.
+using rpc_handler = std::function< void(ptr< resp_msg >&, ptr< rpc_exception >&) >;
 
 class rpc_client {
     __interface_body__(rpc_client);

@@ -21,6 +21,10 @@ limitations under the License.
 #ifndef _CORO_HELPERS_HXX_
 #define _CORO_HELPERS_HXX_
 
+// Coroutine-only helpers.  The whole file is elided in sync mode — every symbol here uses folly coroutine
+// primitives directly and has no meaning without a coroutine runtime.
+#ifdef NURAFT_CORO_MODE
+
 #include <folly/Executor.h>
 #include <folly/coro/Task.h>
 
@@ -61,5 +65,7 @@ co_run_sync(folly::Executor::KeepAlive<> sync_exec, Fn fn) {
 }
 
 }
+
+#endif // NURAFT_CORO_MODE
 
 #endif //_CORO_HELPERS_HXX_

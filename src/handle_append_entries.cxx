@@ -610,7 +610,8 @@ AsyncTask<ptr<req_msg>> raft_server::create_append_entries_req(ptr<peer>& pp ,
         ASYNC_RETURN(req);
     }
 
-    ulong last_log_term = term_for_log(last_log_idx);
+    ulong last_log_term = ASYNC_TRY_OR_AWAIT(try_term_for_log(last_log_idx),
+                                              term_for_log(last_log_idx));
     ulong adjusted_end_idx = end_idx;
     if (log_entries) adjusted_end_idx = last_log_idx + 1 + log_entries->size();
     if (adjusted_end_idx != end_idx) {
@@ -777,7 +778,8 @@ raft_server::handle_append_entries(req_msg& req) {
     ptr<snapshot> local_snp = get_last_snapshot();
     ulong log_term = 0;
     if (req.get_last_log_idx() < log_store_->next_slot()) {
-        log_term = term_for_log( req.get_last_log_idx() );
+        log_term = ASYNC_TRY_OR_AWAIT(try_term_for_log(req.get_last_log_idx()),
+                                       term_for_log(req.get_last_log_idx()));
     }
     bool log_okay =
             req.get_last_log_idx() == 0 ||
@@ -899,7 +901,8 @@ raft_server::handle_append_entries(req_msg& req) {
         while ( log_idx < log_store_->next_slot() &&
                 cnt < req.log_entries().size() )
         {
-            if ( ASYNC_AWAIT(log_store_->term_at(log_idx)) ==
+            if ( ASYNC_TRY_OR_AWAIT(log_store_->try_term_at(log_idx),
+                                     log_store_->term_at(log_idx)) ==
                      req.log_entries().at(cnt)->get_term() ) {
                 log_idx++;
                 cnt++;
@@ -949,7 +952,8 @@ raft_server::handle_append_entries(req_msg& req) {
 
             for ( uint64_t ii = 0; ii < my_last_log_idx - log_idx + 1; ++ii ) {
                 uint64_t idx = my_last_log_idx - ii;
-                ptr<log_entry> old_entry = ASYNC_AWAIT(log_store_->entry_at(idx));
+                ptr<log_entry> old_entry = ASYNC_TRY_OR_AWAIT(log_store_->try_entry_at(idx),
+                                                               log_store_->entry_at(idx));
                 ptr<buffer> buf = old_entry->get_buf_ptr();
                 if (old_entry->get_val_type() == log_val_type::app_log) {
                     buf->pos(0);
@@ -1237,7 +1241,7 @@ AsyncTask<void> raft_server::handle_append_entries_resp(resp_msg& resp) {
 
                 if (sm_committed_idx_updated &&
                     prev_sm_committed_idx < new_sm_committed_idx) {
-                    uint64_t target_idx = find_sm_commit_idx_to_notify();
+                    uint64_t target_idx = ASYNC_AWAIT(find_sm_commit_idx_to_notify());
                     target_idx = update_sm_commit_notifier_target_idx(target_idx);
                     p_tr("sm commit notify ready: %" PRIu64 ", target idx: %" PRIu64
                          ", notified idx: %" PRIu64,
@@ -1448,11 +1452,12 @@ AsyncTask<void> raft_server::handle_append_entries_resp(resp_msg& resp) {
         hb_alive_ = false;
 
         // Send leadership takeover request to this follower.
+        ulong takeover_last_log_term = ASYNC_AWAIT(term_for_log(log_store_->next_slot() - 1));
         ptr<req_msg> req = cs_new<req_msg>
                            ( state_->get_term(),
                              msg_type::custom_notification_request,
                              id_, p->get_id(),
-                             term_for_log(log_store_->next_slot() - 1),
+                             takeover_last_log_term,
                              log_store_->next_slot() - 1,
                              quick_commit_index_.load() );
 
@@ -1488,7 +1493,7 @@ AsyncTask<void> raft_server::handle_append_entries_resp(resp_msg& resp) {
             ASYNC_AWAIT(request_append_entries(p));
         }
         if (status_check_timer_.timeout_and_reset()) {
-            check_overall_status();
+            ASYNC_AWAIT(check_overall_status());
         }
     }
     ASYNC_RETURN_VOID;
@@ -1604,42 +1609,47 @@ ulong raft_server::get_expected_committed_log_idx() {
 void raft_server::notify_log_append_completion(bool ok) {
     p_tr("got log append completion notification: %s", ok ? "OK" : "FAILED");
 
-    if (role_ == srv_role::leader) {
-        recur_lock(lock_);
-        if (!ok) {
-            // If log appending fails, leader should resign immediately.
-            p_er("log appending failed, resign immediately");
-            leader_ = -1;
-            become_follower();
+    // Log-store adapter calls this from its flush-completion callback (arbitrary thread); dispatch the
+    // AsyncTask body onto main_executor_ so it doesn't block the caller.
+    ASYNC_INVOKE(
+        main_executor_,
+        [this, ok]() -> AsyncTask<void> {
+            if (role_ == srv_role::leader) {
+                recur_lock(lock_);
+                if (!ok) {
+                    // If log appending fails, leader should resign immediately.
+                    p_er("log appending failed, resign immediately");
+                    leader_ = -1;
+                    ASYNC_AWAIT(become_follower());
 
-            // Clear this flag to avoid pre-vote rejection.
-            hb_alive_ = false;
-            return;
+                    // Clear this flag to avoid pre-vote rejection.
+                    hb_alive_ = false;
+                    ASYNC_RETURN_VOID;
+                }
+
+                // Leader: commit the log and send append_entries request, if needed.
+                uint64_t prev_committed_index = quick_commit_index_.load();
+                uint64_t committed_index = get_expected_committed_log_idx();
+                ASYNC_AWAIT(commit( committed_index ));
+
+                if (quick_commit_index_ > prev_committed_index) {
+                    // Commit index has been changed as a result of log appending.
+                    // Send replication messages.
+                    ASYNC_AWAIT(request_append_entries_for_all());
+                }
+            } else {
+                if (!ok) {
+                    // If log appending fails for follower, there is no way to proceed it.
+                    // We should stop the server immediately.
+                    recur_lock(lock_);
+                    p_ft("log appending failed, stop this server");
+                    ctx_->state_mgr_->system_exit(N21_log_flush_failed);
+                    ASYNC_RETURN_VOID;
+                }
+                // Follower: durability wake-up flows through durability_signal_ via notify_durable(new_tail).
+            }
         }
-
-        // Leader: commit the log and send append_entries request, if needed.
-        uint64_t prev_committed_index = quick_commit_index_.load();
-        uint64_t committed_index = get_expected_committed_log_idx();
-        commit( committed_index );
-
-        if (quick_commit_index_ > prev_committed_index) {
-            // Commit index has been changed as a result of log appending.
-            // Send replication messages.
-            request_append_entries_for_all();
-        }
-    } else {
-        if (!ok) {
-            // If log appending fails for follower, there is no way to proceed it.
-            // We should stop the server immediately.
-            recur_lock(lock_);
-            p_ft("log appending failed, stop this server");
-            ctx_->state_mgr_->system_exit(N21_log_flush_failed);
-            return;
-        }
-
-        // Follower: the durability wake-up now flows through `durability_signal_` via the public
-        // `notify_durable(new_tail)` entry, called separately by the log-store adapter. No-op here.
-    }
+    );
 }
 
 } // namespace nuraft;

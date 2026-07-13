@@ -25,6 +25,7 @@ limitations under the License.
 #include "async_compat.hxx"
 #include "basic_types.hxx"
 #include "buffer.hxx"
+#include "log_entry.hxx"
 #include "pp_util.hxx"
 #include "ptr.hxx"
 
@@ -82,7 +83,7 @@ public:
      * delegates to commit_ext.
      */
     virtual AsyncTask<ptr<buffer>>
-    commit_ext_chained(ulong log_idx, std::vector< ptr<buffer> > const& bufs) {
+    commit_ext_chained(ulong log_idx, log_entry_chain const& bufs) {
         if (bufs.empty()) { ASYNC_RETURN(nullptr); }
         ptr<buffer> coalesced;
         if (bufs.size() == 1) {
@@ -342,7 +343,12 @@ public:
      *
      * @param s Snapshot info to create.
      */
-    virtual AsyncTask<bool> create_snapshot(snapshot& s) = 0;
+    /**
+     * @param when_done Callback function that will be called after snapshot creation is done.  Coro callers wrap
+     * this callback in a Baton and co_await the Baton — sync callers use it directly.
+     */
+    virtual void create_snapshot(snapshot& s,
+                                 async_result<bool>::handler_type& when_done) = 0;
 
     /**
      * Decide to create snapshot or not.

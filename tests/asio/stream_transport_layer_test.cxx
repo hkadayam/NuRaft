@@ -109,7 +109,7 @@ public:
         : msg_handler(ctx, opt)
         {}
 
-    folly::coro::Task<ptr<resp_msg>>
+    AsyncTask<ptr<resp_msg>>
     process_req(req_msg& req, const req_ext_params& ext_params) override {
         ptr<resp_msg> resp = cs_new<resp_msg>(state_->get_term(),
                                                 msg_type::append_entries_response,
@@ -134,7 +134,7 @@ public:
         }
 
         stream_stat.req_ea_.invoke();
-        co_return resp;
+        ASYNC_RETURN(resp);
     }
 };
 

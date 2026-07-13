@@ -53,7 +53,7 @@ struct raft_server::auto_fwd_pkg {
     EventAwaiter ea_;
 };
 
-ptr< cmd_result< ptr<buffer> > > raft_server::add_srv(const srv_config& srv)
+AsyncTask<ptr< cmd_result< ptr<buffer> > >> raft_server::add_srv(const srv_config& srv)
 {
     ptr<buffer> buf(srv.serialize());
     ptr<log_entry> log( cs_new<log_entry>
@@ -62,10 +62,10 @@ ptr< cmd_result< ptr<buffer> > > raft_server::add_srv(const srv_config& srv)
                        ( (ulong)0, msg_type::add_server_request, 0, 0,
                          (ulong)0, (ulong)0, (ulong)0 );
     req->log_entries().push_back(log);
-    return send_msg_to_leader(req);
+    ASYNC_RETURN(ASYNC_AWAIT(send_msg_to_leader(req)));
 }
 
-ptr< cmd_result< ptr<buffer> > > raft_server::remove_srv(const int srv_id)
+AsyncTask<ptr< cmd_result< ptr<buffer> > >> raft_server::remove_srv(const int srv_id)
 {
     ptr<buffer> buf(buffer::alloc(sz_int));
     buf->put(srv_id);
@@ -75,25 +75,20 @@ ptr< cmd_result< ptr<buffer> > > raft_server::remove_srv(const int srv_id)
                        ( (ulong)0, msg_type::remove_server_request, 0, 0,
                          (ulong)0, (ulong)0, (ulong)0 );
     req->log_entries().push_back(log);
-    return send_msg_to_leader(req);
+    ASYNC_RETURN(ASYNC_AWAIT(send_msg_to_leader(req)));
 }
 
-// Coroutine proposer entry that suspends until commit. Built on top of the sync `append_entries_ext` which produces
-// the cmd_result; we install a when_ready handler that posts a folly::coro::Baton, suspend on the baton, then drain
-// the result fields into an append_result struct.  cmd_result::when_ready already handles the install-after-set
-// race internally (auto-fires the handler if has_result_ is already true at install time — see
-// `include/libnuraft/async.hxx::when_ready`), so the Task<> wrapper does not need an extra has_result_ check.
-folly::coro::Task<append_result>
+AsyncTask<append_result>
 raft_server::append_entries(const std::vector<ptr<buffer>>& logs) {
-    ptr<cmd_result<ptr<buffer>>> cr = append_entries_ext(logs, req_ext_params());
+    ptr<cmd_result<ptr<buffer>>> cr = ASYNC_AWAIT(append_entries_ext(logs, req_ext_params()));
     if (!cr) {
-        co_return rejected_append_result();
+        ASYNC_RETURN(rejected_append_result());
     }
     if (!cr->get_accepted()) {
-        co_return rejected_append_result(cr->get_result_code());
+        ASYNC_RETURN(rejected_append_result(cr->get_result_code()));
     }
 
-    folly::coro::Baton baton;
+    Baton baton;
     ptr<buffer> result_value;
     ptr<std::exception> result_err;
     cmd_result_code result_code = cmd_result_code::OK;
@@ -112,7 +107,7 @@ raft_server::append_entries(const std::vector<ptr<buffer>>& logs) {
             }
         )
     );
-    co_await baton;
+    ASYNC_AWAIT(baton.wait());
 
     append_result r;
     r.accepted = true;
@@ -120,36 +115,36 @@ raft_server::append_entries(const std::vector<ptr<buffer>>& logs) {
     r.value = result_value;
     r.code = result_code;
     r.err = result_err;
-    co_return r;
+    ASYNC_RETURN(r);
 }
 
 // Accept-only variant: returns as soon as the leader's accept gate decision is known.  Leader-side accept is
 // synchronous in `append_entries_ext` (set inside `handle_cli_req`); this wrapper just maps the gate result onto
 // an append_result with committed=false.  No baton, no commit wait.
-folly::coro::Task<append_result>
+AsyncTask<append_result>
 raft_server::append_entries_async(const std::vector<ptr<buffer>>& logs) {
-    ptr<cmd_result<ptr<buffer>>> cr = append_entries_ext(logs, req_ext_params());
+    ptr<cmd_result<ptr<buffer>>> cr = ASYNC_AWAIT(append_entries_ext(logs, req_ext_params()));
     if (!cr) {
-        co_return rejected_append_result();
+        ASYNC_RETURN(rejected_append_result());
     }
     if (!cr->get_accepted()) {
-        co_return rejected_append_result(cr->get_result_code());
+        ASYNC_RETURN(rejected_append_result(cr->get_result_code()));
     }
     append_result r;
     r.accepted = true;
     r.committed = false;
     r.code = cr->get_result_code();
-    co_return r;
+    ASYNC_RETURN(r);
 }
 
-ptr< cmd_result< ptr<buffer> > > raft_server::append_entries_ext
-                                 ( const std::vector< ptr<buffer> >& logs,
-                                   const req_ext_params& ext_params )
+AsyncTask<ptr< cmd_result< ptr<buffer> > >> raft_server::append_entries_ext
+                                            ( const std::vector< ptr<buffer> >& logs,
+                                              const req_ext_params& ext_params )
 {
     if (logs.size() == 0) {
         ptr<buffer> result(nullptr);
         p_in("return null as log size is zero\n");
-        return cs_new< cmd_result< ptr<buffer> > >(result);
+        ASYNC_RETURN(cs_new< cmd_result< ptr<buffer> > >(result));
     }
 
     ptr<req_msg> req = cs_new<req_msg>
@@ -164,19 +159,19 @@ ptr< cmd_result< ptr<buffer> > > raft_server::append_entries_ext
         req->log_entries().push_back(log);
     }
 
-    return send_msg_to_leader(req, ext_params);
+    ASYNC_RETURN(ASYNC_AWAIT(send_msg_to_leader(req, ext_params)));
 }
 
 // Chain-aware proposer entry: each element of `chains` becomes one log_entry constructed via the chain ctor
 // (term=0; leader stamps the real term during propose). Same downstream flow as append_entries_ext — build
 // client_request req_msg and ship via send_msg_to_leader. Suspends on a baton until commit fires.
-folly::coro::Task<append_result>
+AsyncTask<append_result>
 raft_server::append_entries_chained(const std::vector< log_entry_chain >& chains,
                                      const req_ext_params& ext_params)
 {
     ptr<cmd_result<ptr<buffer>>> cr;
     if (chains.empty()) {
-        co_return rejected_append_result();
+        ASYNC_RETURN(rejected_append_result());
     } else {
         ptr<req_msg> req = cs_new<req_msg>(
             (ulong)0, msg_type::client_request, 0, 0,
@@ -185,16 +180,16 @@ raft_server::append_entries_chained(const std::vector< log_entry_chain >& chains
             ptr<log_entry> log( cs_new<log_entry>(0, chain, log_val_type::app_log) );
             req->log_entries().push_back(log);
         }
-        cr = send_msg_to_leader(req, ext_params);
+        cr = ASYNC_AWAIT(send_msg_to_leader(req, ext_params));
     }
     if (!cr) {
-        co_return rejected_append_result();
+        ASYNC_RETURN(rejected_append_result());
     }
     if (!cr->get_accepted()) {
-        co_return rejected_append_result(cr->get_result_code());
+        ASYNC_RETURN(rejected_append_result(cr->get_result_code()));
     }
 
-    folly::coro::Baton baton;
+    Baton baton;
     ptr<buffer> result_value;
     ptr<std::exception> result_err;
     cmd_result_code result_code = cmd_result_code::OK;
@@ -210,7 +205,7 @@ raft_server::append_entries_chained(const std::vector< log_entry_chain >& chains
             }
         )
     );
-    co_await baton;
+    ASYNC_AWAIT(baton.wait());
 
     append_result r;
     r.accepted = true;
@@ -218,17 +213,17 @@ raft_server::append_entries_chained(const std::vector< log_entry_chain >& chains
     r.value = result_value;
     r.code = result_code;
     r.err = result_err;
-    co_return r;
+    ASYNC_RETURN(r);
 }
 
 // Accept-only chain variant — same as append_entries_async but for chained values. Returns as soon as the
 // leader's accept gate decision is known; no commit wait.
-folly::coro::Task<append_result>
+AsyncTask<append_result>
 raft_server::append_entries_chained_async(const std::vector< log_entry_chain >& chains,
                                            const req_ext_params& ext_params)
 {
     if (chains.empty()) {
-        co_return rejected_append_result();
+        ASYNC_RETURN(rejected_append_result());
     }
     ptr<req_msg> req = cs_new<req_msg>(
         (ulong)0, msg_type::client_request, 0, 0,
@@ -237,33 +232,33 @@ raft_server::append_entries_chained_async(const std::vector< log_entry_chain >& 
         ptr<log_entry> log( cs_new<log_entry>(0, chain, log_val_type::app_log) );
         req->log_entries().push_back(log);
     }
-    ptr<cmd_result<ptr<buffer>>> cr = send_msg_to_leader(req, ext_params);
+    ptr<cmd_result<ptr<buffer>>> cr = ASYNC_AWAIT(send_msg_to_leader(req, ext_params));
     if (!cr) {
-        co_return rejected_append_result();
+        ASYNC_RETURN(rejected_append_result());
     }
     if (!cr->get_accepted()) {
-        co_return rejected_append_result(cr->get_result_code());
+        ASYNC_RETURN(rejected_append_result(cr->get_result_code()));
     }
     append_result r;
     r.accepted = true;
     r.committed = false;
     r.code = cr->get_result_code();
-    co_return r;
+    ASYNC_RETURN(r);
 }
 
 
-ptr< cmd_result< ptr<buffer> > > raft_server::flip_learner_flag(int32 srv_id, bool to)
+AsyncTask<ptr< cmd_result< ptr<buffer> > >> raft_server::flip_learner_flag(int32 srv_id, bool to)
 {
     ptr<cmd_result<ptr<buffer>>> ret = cs_new<cmd_result<ptr<buffer>>>(nullptr);
     if (role_ != srv_role::leader || write_paused_) {
         p_er("this is not a leader, cannot handle flip_learner_flag");
         ret->set_result_code(cmd_result_code::NOT_LEADER);
-        return ret;
+        ASYNC_RETURN(ret);
     }
     if (config_changing_) {
         p_wn("previous config has not committed yet");
         ret->set_result_code(cmd_result_code::CONFIG_CHANGING);
-        return ret;
+        ASYNC_RETURN(ret);
     }
 
     ptr<cluster_config> cur_conf = get_config();
@@ -282,7 +277,7 @@ ptr< cmd_result< ptr<buffer> > > raft_server::flip_learner_flag(int32 srv_id, bo
                  srv_id,
                  to ? "true" : "false");
             ret->set_result_code(cmd_result_code::OK);
-            return ret;
+            ASYNC_RETURN(ret);
         }
         p_in("set learner flag to %s for server %d",
              to ? "true" : "false", srv_id);
@@ -292,7 +287,7 @@ ptr< cmd_result< ptr<buffer> > > raft_server::flip_learner_flag(int32 srv_id, bo
     if (!found) {
         p_er("server %d not found", srv_id);
         ret->set_result_code(SERVER_NOT_FOUND);
-        return ret;
+        ASYNC_RETURN(ret);
     }
     p_in("copy new conf buf");
     ptr<buffer> new_conf_buf(new_conf->serialize());
@@ -300,18 +295,18 @@ ptr< cmd_result< ptr<buffer> > > raft_server::flip_learner_flag(int32 srv_id, bo
                                            new_conf_buf,
                                            log_val_type::conf,
                                            timer_helper::get_timeofday_us()));
-    store_log_entry(entry);
+    ASYNC_AWAIT(store_log_entry(entry));
     config_changing_ = true;
     uncommitted_config_ = new_conf;
     p_in("request append entries");
-    request_append_entries();
+    ASYNC_AWAIT(request_append_entries());
     ret->set_result_code(OK);
-    return ret;
+    ASYNC_RETURN(ret);
 }
 
-ptr< cmd_result< ptr<buffer> > > raft_server::send_msg_to_leader
-                                 ( ptr<req_msg>& req,
-                                   const req_ext_params& ext_params )
+AsyncTask<ptr< cmd_result< ptr<buffer> > >> raft_server::send_msg_to_leader
+                                            ( ptr<req_msg>& req,
+                                              const req_ext_params& ext_params )
 {
     int32 leader_id = leader_;
     ptr<buffer> result = nullptr;
@@ -319,7 +314,7 @@ ptr< cmd_result< ptr<buffer> > > raft_server::send_msg_to_leader
         p_in("return null as leader does not exist in the current group");
         ptr< cmd_result< ptr<buffer> > > ret =
             cs_new< cmd_result< ptr<buffer> > >(result, cmd_result_code::NOT_LEADER);
-        return ret;
+        ASYNC_RETURN(ret);
     }
 
     if (leader_id == id_) {
@@ -333,18 +328,18 @@ ptr< cmd_result< ptr<buffer> > > raft_server::send_msg_to_leader
         //     other extended requests         → handle_ext_msg (matches process_req's else-branch)
         ptr<resp_msg> resp;
         if (req->get_type() == msg_type::client_request) {
-            resp = handle_cli_req_prelock(*req, ext_params);
+            resp = ASYNC_AWAIT(handle_cli_req_prelock(*req, ext_params));
         } else {
             // Other msg types route to handle_ext_msg under lock_ (mirrors process_req's recur_lock + else
             // branch). The guard local is the unique_lock<recursive_mutex> handle_ext_msg expects.
             recur_lock(lock_);
-            resp = handle_ext_msg(*req, guard);
+            resp = ASYNC_AWAIT(handle_ext_msg(*req, guard));
         }
         if (!resp) {
             p_in("server returns null");
             ptr< cmd_result< ptr<buffer> > > ret =
                 cs_new< cmd_result< ptr<buffer> > >(result, cmd_result_code::BAD_REQUEST);
-            return ret;
+            ASYNC_RETURN(ret);
         }
 
         ptr< cmd_result< ptr<buffer> > > ret = nullptr;
@@ -374,13 +369,13 @@ ptr< cmd_result< ptr<buffer> > > raft_server::send_msg_to_leader
             ret = cs_new< cmd_result< ptr<buffer> > >
                   ( result, resp->get_accepted(), resp->get_result_code() );
         }
-        return ret;
+        ASYNC_RETURN(ret);
     }
     if (!ctx_->get_params()->auto_forwarding_) {
         // Auto-forwarding is disabled, return error.
         ptr< cmd_result< ptr<buffer> > > ret =
             cs_new< cmd_result< ptr<buffer> > >(result, cmd_result_code::NOT_LEADER);
-        return ret;
+        ASYNC_RETURN(ret);
     }
 
     // Otherwise: re-direct request to the current leader
@@ -450,7 +445,7 @@ ptr< cmd_result< ptr<buffer> > > raft_server::send_msg_to_leader
                     auto_fwd_reqs_.push_back(req_resp_pair);
                     p_tr("reached max connection, put into the queue, %zu elems",
                          auto_fwd_reqs_.size());
-                    return req_resp_pair.resp;
+                    ASYNC_RETURN(req_resp_pair.resp);
                 }
             }
         } else {
@@ -470,7 +465,7 @@ ptr< cmd_result< ptr<buffer> > > raft_server::send_msg_to_leader
     } while(true);
 
     if (!rpc_cli) {
-        return cs_new< cmd_result< ptr<buffer> > >(result);
+        ASYNC_RETURN(cs_new< cmd_result< ptr<buffer> > >(result));
     }
 
     ptr< cmd_result< ptr<buffer> > >
@@ -489,7 +484,7 @@ ptr< cmd_result< ptr<buffer> > > raft_server::send_msg_to_leader
         presult->get();
     }
 
-    return presult;
+    ASYNC_RETURN(presult);
 }
 
 void raft_server::auto_fwd_release_rpc_cli( ptr<auto_fwd_pkg> cur_pkg,

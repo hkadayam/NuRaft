@@ -21,19 +21,17 @@ limitations under the License.
 #ifndef _SNAPSHOT_SYNC_CTX_HXX_
 #define _SNAPSHOT_SYNC_CTX_HXX_
 
+#include "async_compat.hxx"
 #include "basic_types.hxx"
-#include "event_awaiter.hxx"
 #include "internal_timer.hxx"
 #include "pp_util.hxx"
 #include "ptr.hxx"
 
 #include <functional>
 #include <list>
+#include <memory>
 #include <mutex>
-#include <thread>
 #include <unordered_map>
-
-class EventAwaiter;
 
 namespace nuraft {
 
@@ -150,19 +148,30 @@ private:
 
     ~snapshot_io_mgr();
 
-    void async_io_loop();
+    // Snapshot IO worker.  Sync mode runs it on a dedicated std::thread; async mode drives it as a coroutine on a
+    // 1-thread folly::CPUThreadPoolExecutor owned by the singleton (preserves the "one dedicated worker" model).
+    AsyncTask<void> async_io_loop();
 
     bool push(ptr<io_queue_elem>& elem);
 
     /**
-     * A dedicated thread for reading snapshot object.
+     * Dedicated single-thread executor hosting the snapshot IO worker.  Async: owns a folly CPUThreadPoolExecutor
+     * that runs the async_io_loop coroutine.  Sync: bookkeeping stub — the worker runs on a raw std::thread
+     * spawned by ASYNC_SPAWN.  Preserves the single-worker serialization of the original design in both modes.
      */
-    std::thread io_thread_;
+    DedicatedExecutor io_executor_{"nuraft_snp_io"};
 
     /**
-     * Event awaiter for `io_thread_`.
+     * Handle to the snapshot IO worker.  Async: SemiFuture from ASYNC_SPAWN on io_executor_.  Sync: std::thread
+     * running async_io_loop.  Joined by shutdown().
      */
-    ptr<EventAwaiter> io_thread_ea_;
+    JoinHandle io_thread_future_;
+
+    /**
+     * Wake signal for the IO worker.  Posted by invoke() and by shutdown().  Async: folly::coro::Baton (suspends
+     * the coroutine).  Sync: wraps EventAwaiter (blocks the thread).
+     */
+    Baton io_thread_baton_;
 
     /**
      * `true` if we are closing this context.

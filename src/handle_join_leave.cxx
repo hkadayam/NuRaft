@@ -352,7 +352,7 @@ AsyncTask<void> raft_server::sync_log_to_new_srv(ulong start_idx) {
                                                  new_conf_buf,
                                                  log_val_type::conf,
                                                  timer_helper::get_timeofday_us() ) );
-        store_log_entry(entry);
+        ASYNC_AWAIT(store_log_entry(entry));
         config_changing_ = true;
         uncommitted_config_ = new_conf;
         ASYNC_AWAIT(request_append_entries());
@@ -619,7 +619,7 @@ AsyncTask<void> raft_server::rm_srv_from_cluster(int32 srv_id) {
                                              new_conf_buf,
                                              log_val_type::conf,
                                              timer_helper::get_timeofday_us() ) );
-    store_log_entry(entry);
+    ASYNC_AWAIT(store_log_entry(entry));
 
     auto p_entry = peers_.find(srv_id);
     if (p_entry != peers_.end()) {

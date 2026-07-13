@@ -20,20 +20,24 @@ class NuRaftConan(ConanFile):
     settings = "os", "compiler", "build_type", "arch"
 
     options = {
-        "shared": [True, False], 
-        "fPIC": [True, False],                
-        "coverage": [True, False], 
+        "shared": [True, False],
+        "fPIC": [True, False],
+        "coverage": [True, False],
         "boost_asio":[True, False],
         "build_tests": [True, False],
-        "build_examples": [True, False]
+        "build_examples": [True, False],
+        # Coroutine-mode API surface (folly::coro::Task etc.) — off by default so the library builds and links
+        # exactly like the pre-coro branch.  Turn on to compile the AsyncTask paths.
+        "coro_mode": [True, False]
     }
     default_options = {
-        "shared": False, 
-        "fPIC": True, 
-        "coverage": False, 
-        "boost_asio": True, 
-        "build_tests": True, 
-        "build_examples":True
+        "shared": False,
+        "fPIC": True,
+        "coverage": False,
+        "boost_asio": True,
+        "build_tests": True,
+        "build_examples":True,
+        "coro_mode": False
     }
 
     exports_sources = "CMakeLists.txt", "NuRaftConfig.cmake.in", "src/*", "include/*", "cmake/*", "scripts/*", "tests/*", "examples/*", "LICENSE"
@@ -76,6 +80,12 @@ class NuRaftConan(ConanFile):
 
         self.requires("openssl/[>=1 <4]")
 
+        # folly is only needed for the coroutine API surface (async mode).  Sync builds get their small-vector
+        # from boost::container (boost_asio path) or fall back to std::vector, and use EventAwaiter/std::thread
+        # from the sync branch of async_compat.hxx — no folly link/header dep.
+        if self.options.coro_mode:
+            self.requires("folly/[>=2024.0.0]", transitive_headers=True)
+
     def _computeCommitHash(self):
         hash_file = os.path.join(self.recipe_folder, "COMMIT_HASH")
         if (os.path.exists(hash_file)):
@@ -108,6 +118,7 @@ class NuRaftConan(ConanFile):
         tc.variables["BUILD_TESTING"] = self.options.build_tests
         tc.variables["BUILD_EXAMPLES"] = self.options.build_examples
         tc.variables["ENABLE_RAFT_STATS"] = True
+        tc.variables["NURAFT_CORO_MODE"] = self.options.coro_mode
         tc.variables["CMAKE_EXPORT_COMPILE_COMMANDS"] = True
         tc.generate()
 

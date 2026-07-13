@@ -64,7 +64,7 @@ public:
 
     ~TestSm() {}
 
-    folly::coro::Task<ptr<buffer>>
+    AsyncTask<ptr<buffer>>
     commit(const ulong log_idx, buffer& data) override {
         std::lock_guard<std::mutex> ll(dataLock);
         commits[log_idx] = buffer::copy(data);
@@ -72,7 +72,7 @@ public:
         ptr<buffer> ret = buffer::alloc(sizeof(ulong));
         buffer_serializer bs(ret);
         bs.put_u64(log_idx);
-        co_return ret;
+        ASYNC_RETURN(ret);
     }
 
     void commit_config(const ulong log_idx, ptr<cluster_config>& new_conf) {

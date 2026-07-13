@@ -67,12 +67,13 @@ AsyncTask<void> raft_server::request_append_entries_for_all() {
     ptr<raft_params> params = ctx_->get_params();
     if (params->use_bg_thread_for_urgent_commit_) {
         // Let background generate request (some delay may happen).
-        global_mgr* mgr = get_global_mgr();
-        if (mgr) {
-            // Global thread pool exists, request it.
+#ifndef NURAFT_CORO_MODE
+        if (global_mgr* mgr = get_global_mgr()) {
             p_tr("found global thread pool");
             mgr->request_append( this->shared_from_this() );
-        } else {
+        } else
+#endif
+        {
             bg_append_baton_.post();
         }
     } else {
@@ -240,11 +241,12 @@ ptr<resp_msg> raft_server::handle_cli_req_callback(ptr<commit_ret_elem> elem,
         p_wn( "[NOT OK] commit_ret_cv %" PRIu64 " wake up (%" PRIu64 " us), "
               "return value %p, result code %d",
               idx, elapsed_us, ret_value.get(), elem->result_code_ );
-        bool valid_leader = check_leadership_validity();
-        if (valid_leader) {
-            p_in("leadership is still valid");
+        // Callback runs sync from cmd_result::when_ready; can't co_await here.  Use the lock-free is_leader()
+        // atomic read as a coarser stand-in for check_leadership_validity's fuller quorum-alive check.
+        if (is_leader()) {
+            p_in("still leader by role");
         } else {
-            p_er("leadership is invalid");
+            p_er("leadership lost");
         }
     }
     resp->set_ctx(ret_value);

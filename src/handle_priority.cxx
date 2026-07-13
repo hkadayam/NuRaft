@@ -44,11 +44,11 @@ raft_server::set_priority(const int srv_id,
 
         if (!is_leader_alive()) {
             p_wn("No live leader now, broadcast priority change");
-            broadcast_priority_change(srv_id, new_priority);
+            ASYNC_AWAIT(broadcast_priority_change(srv_id, new_priority));
             ASYNC_RETURN(PrioritySetResult::BROADCAST);
         } else if (broadcast_when_leader_exists) {
             p_wn("Leader is present but broadcasting priority change as requested");
-            broadcast_priority_change(srv_id, new_priority);
+            ASYNC_AWAIT(broadcast_priority_change(srv_id, new_priority));
             ASYNC_RETURN(PrioritySetResult::BROADCAST);
         }
         ASYNC_RETURN(PrioritySetResult::IGNORED);
@@ -60,7 +60,7 @@ raft_server::set_priority(const int srv_id,
         // request, it cannot commit the priority change as it will
         // immediately yield its leadership.
         // So in this case, boradcast this change.
-        broadcast_priority_change(srv_id, new_priority);
+        ASYNC_AWAIT(broadcast_priority_change(srv_id, new_priority));
         ASYNC_RETURN(PrioritySetResult::BROADCAST);
     }
 
@@ -107,8 +107,8 @@ raft_server::set_priority(const int srv_id,
     ASYNC_RETURN(PrioritySetResult::SET);
 }
 
-void raft_server::broadcast_priority_change(const int srv_id,
-                                            const int new_priority)
+AsyncTask<void> raft_server::broadcast_priority_change(const int srv_id,
+                                                      const int new_priority)
 {
     if (srv_id == id_) {
         my_priority_ = new_priority;
@@ -123,6 +123,9 @@ void raft_server::broadcast_priority_change(const int srv_id,
         }
     }
 
+    ulong last_log_idx = log_store_->next_slot() - 1;
+    ulong last_log_term = ASYNC_AWAIT(term_for_log(last_log_idx));
+
     // If there is no live leader now,
     // broadcast this request to all peers.
     for (peer_itor it = peers_.begin(); it != peers_.end(); ++it) {
@@ -131,8 +134,8 @@ void raft_server::broadcast_priority_change(const int srv_id,
                             msg_type::priority_change_request,
                             id_,
                             it->second->get_id(),
-                            term_for_log(log_store_->next_slot() - 1),
-                            log_store_->next_slot() - 1,
+                            last_log_term,
+                            last_log_idx,
                             quick_commit_index_.load() ) );
 
         // ID + priority
@@ -155,6 +158,7 @@ void raft_server::broadcast_priority_change(const int srv_id,
                  pp->get_id());
         }
     }
+    ASYNC_RETURN_VOID;
 }
 
 AsyncTask<ptr<resp_msg>> raft_server::handle_priority_change_req(req_msg& req) {

@@ -20,15 +20,17 @@ limitations under the License.
 
 #pragma once
 
-#include <folly/Executor.h>
-#include <folly/executors/CPUThreadPoolExecutor.h>
+#include "libnuraft/async_compat.hxx"
 
-// Shared folly executor for all NuRaft test fixtures. The coroutine retrofit requires raft_server to receive a
-// main_executor_ via init_options (otherwise start_server fatal-exits). One small pool services every RaftPkg in
-// the test binary; the pool is leaked intentionally (static, never joined) since test fixtures may schedule onto
-// it during static destruction.
-inline folly::Executor::KeepAlive<> test_main_executor() {
+// Shared executor for NuRaft test fixtures.  Async build (NURAFT_CORO_MODE): one leaked folly CPUThreadPoolExecutor
+// that raft_server's init_options.main_executor_ is set to.  Sync build: main_executor_ is unused so we hand back
+// an empty ExecutorHandle (opaque stub, always truthy).
+inline nuraft::ExecutorHandle test_main_executor() {
+#ifdef NURAFT_CORO_MODE
     static folly::CPUThreadPoolExecutor* pool =
         new folly::CPUThreadPoolExecutor(4);
     return folly::Executor::KeepAlive<>(pool);
+#else
+    return nuraft::ExecutorHandle{};
+#endif
 }

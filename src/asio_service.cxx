@@ -35,11 +35,9 @@ limitations under the License.
 #include "rpc_listener.hxx"
 #include "raft_server.hxx"
 #include "raft_server_handler.hxx"
+#include "async_compat.hxx"
 #include "strfmt.hxx"
 #include "tracer.hxx"
-
-#include <folly/coro/Invoke.h>
-#include <folly/coro/Task.h>
 
 #ifdef USE_BOOST_ASIO
     #include <boost/asio.hpp>
@@ -729,7 +727,7 @@ private:
                     cs_new<log_entry>(term, buf, val_type, timestamp, has_crc32, crc32, false) );
 
                 if ((flags_ & CRC_ON_PAYLOAD) && has_crc32) {
-                    // Verify CRC.
+                    // Verify CRC over value bytes only (matches log_entry::compute_chain_crc / upstream nuraft).
                     uint32_t crc_payload = crc32_8( buf->data_begin(),
                                                     buf->size(),
                                                     0 );
@@ -763,14 +761,14 @@ private:
         }
 
         // === RAFT server processes the request here. ===
-        // raft_server::process_req now returns folly::coro::Task<ptr<resp_msg>>. asio's read handler runs on an
-        // io_service thread that owns the socket — sockets are not thread-safe so the response write MUST happen
-        // back on this same thread. We:
-        //   1. Schedule the process_req coroutine on the raft_server's injected main_executor_ (the coro thread
-        //      pool driving commit_loop and durability waits).
-        //   2. When the Task<> completes on that pool, post the resp-delivery lambda back to this asio io_service
-        //      via asio::post — that resumes on an io_service thread where socket writes are safe.
-        folly::Executor::KeepAlive<> exec = handler_->main_executor();
+        // raft_server::process_req returns AsyncTask<ptr<resp_msg>>.  asio's read handler runs on an io_service
+        // thread that owns the socket — sockets are not thread-safe so the response write MUST happen back on
+        // this same thread.  We:
+        //   1. Dispatch the process_req chain onto the raft_server's injected main_executor_ (the executor
+        //      driving commit_loop and durability waits) via ASYNC_INVOKE — no-op passthrough in sync mode.
+        //   2. When it completes, post the resp-delivery lambda back to this asio io_service via asio::post so
+        //      it resumes on an io_service thread where socket writes are safe.
+        ExecutorHandle exec = handler_->main_executor();
         if (!exec) {
             p_er("session %" PRIu64 ": raft_server has no main_executor_ injected via init_options. "
                  "asio_service cannot drive coroutine-returning process_req. Set "
@@ -815,14 +813,15 @@ private:
             }
         };
 
-        folly::coro::co_invoke(
-            [this, self, req, deliver_resp]() -> folly::coro::Task<void> {
-                ptr<resp_msg> resp = co_await
-                    raft_server_handler::process_req(handler_.get(), *req);
+        ASYNC_INVOKE(
+            exec,
+            [this, self, req, deliver_resp]() -> AsyncTask<void> {
+                ptr<resp_msg> resp = ASYNC_AWAIT(
+                    raft_server_handler::process_req(handler_.get(), *req));
                 asio::post(impl_->get_io_svc(),
                            [deliver_resp, resp]() mutable { deliver_resp(resp); });
             }
-        ).scheduleOn(exec).start();
+        );
 
        } catch (std::exception& ex) {
         p_er( "session %" PRIu64 " failed to process request message "
@@ -2499,7 +2498,9 @@ ptr<rpc_listener> asio_service::create_rpc_listener( ushort listening_port,
 // NOTE:
 //   We put Asio-related global manager functions to here,
 //   to avoid unnecessary dependency requirements (e.g., SSL)
-//   for those who don't want to use Asio.
+//   for those who don't want to use Asio.  nuraft_global_mgr itself is sync-only, so these methods are
+//   excised in async mode.
+#ifndef NURAFT_CORO_MODE
 ptr<asio_service> nuraft_global_mgr::init_asio_service
                   ( const asio_service_options& asio_opt,
                     ptr<logger> logger_inst )
@@ -2525,4 +2526,5 @@ ptr<asio_service> nuraft_global_mgr::get_asio_service() {
     std::lock_guard<std::mutex> l(mgr->asio_service_lock_);
     return mgr->asio_service_;
 }
+#endif // NURAFT_CORO_MODE
 

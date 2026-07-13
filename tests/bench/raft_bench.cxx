@@ -36,13 +36,13 @@ public:
     dummy_sm() : last_commit_idx_(0) {}
     ~dummy_sm() {}
 
-    folly::coro::Task<ptr<buffer>>
+    AsyncTask<ptr<buffer>>
     commit(const ulong log_idx, buffer& data) override {
         ptr<buffer> ret = buffer::alloc(sizeof(ulong));
         ret->put(log_idx);
         ret->pos(0);
         last_commit_idx_ = log_idx;
-        co_return ret;
+        ASYNC_RETURN(ret);
     }
 
     ptr<buffer> pre_commit(const ulong log_idx, buffer& data) {

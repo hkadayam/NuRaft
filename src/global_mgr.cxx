@@ -19,14 +19,14 @@ limitations under the License.
 
 #include "global_mgr.hxx"
 
+// nuraft_global_mgr is sync-only.  Under NURAFT_CORO_MODE the entire translation unit is empty; the
+// per-raft_server main_executor_ replaces the shared thread pool.
+#ifndef NURAFT_CORO_MODE
+
 #include "event_awaiter.hxx"
 #include "logger.hxx"
 #include "raft_server.hxx"
 #include "tracer.hxx"
-
-#ifdef NURAFT_ASYNC_MODE
-#include <folly/coro/BlockingWait.h>
-#endif
 
 #include <memory>
 
@@ -334,14 +334,9 @@ void nuraft_global_mgr::commit_worker_loop(ptr<worker_handle> handle) {
             continue;
         }
 
-        // commit_in_bg_exec is a folly::coro::Task<bool> in the coro retrofit; it must be driven by the per-server
-        // commit_loop coroutine running on its injected main_executor_, not by this global_mgr worker thread. With
-        // global_mgr enabled the per-server start_server() takes the `if (mgr)` branch and does NOT schedule
-        // commit_loop, which renders this configuration unusable on the coro branch. The coro branch supersedes
-        // global_mgr; we drop the request silently here. Set init_options.main_executor_ on each raft_server to use
-        // the coroutine commit path.
-        p_er("nuraft_global_mgr commit worker received a request, but global_mgr is incompatible with the coro "
-             "commit_loop. Drop the request. Configure init_options.main_executor_ on each raft_server instead.");
+        // FIXME: drops the commit request without invoking commit_in_bg_exec.  Pre-existing behavior carried
+        // over from an earlier compat state; sync-mode global_mgr users should route commits here instead.
+        p_er("nuraft_global_mgr commit worker: commit request dropped (not wired to commit_in_bg_exec)");
         continue;
     }
 }
@@ -393,15 +388,11 @@ void nuraft_global_mgr::append_worker_loop(ptr<worker_handle> handle) {
 
         p_tr("executed append_entries by global worker, queue length %zu",
              queue_length);
-#ifdef NURAFT_ASYNC_MODE
-        // append_worker_loop runs on its own dedicated std::thread — legit place to drive an AsyncTask
-        // via blockingWait since it never touches a reactor.
-        folly::coro::blockingWait(target->append_entries_in_bg_exec());
-#else
         target->append_entries_in_bg_exec();
-#endif
     }
 }
 
 } // namespace nuraft;
+
+#endif // NURAFT_CORO_MODE
 

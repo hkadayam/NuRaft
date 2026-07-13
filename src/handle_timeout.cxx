@@ -55,108 +55,114 @@ void raft_server::check_srv_to_leave_timeout() {
 }
 
 void raft_server::handle_hb_timeout(int32 srv_id) {
-    recur_lock(lock_);
+    // Timer-callback executor signature is sync void; dispatch the AsyncTask body onto main_executor_.
+    ASYNC_INVOKE(
+        main_executor_,
+        [this, srv_id]() -> AsyncTask<void> {
+            recur_lock(lock_);
 
-    check_srv_to_leave_timeout();
+            check_srv_to_leave_timeout();
 
-    if (write_paused_ && reelection_timer_.timeout()) {
-        p_in("resign by timeout, %" PRIu64 " us elapsed, resign now",
-             reelection_timer_.get_us());
-        leader_ = -1;
-        become_follower();
+            if (write_paused_ && reelection_timer_.timeout()) {
+                p_in("resign by timeout, %" PRIu64 " us elapsed, resign now",
+                     reelection_timer_.get_us());
+                leader_ = -1;
+                ASYNC_AWAIT(become_follower());
 
-        // Clear this flag to avoid pre-vote rejection.
-        hb_alive_ = false;
-        return;
-    }
-
-    if ( srv_to_join_snp_retry_required_ &&
-         srv_to_join_ &&
-         srv_to_join_->get_id() == srv_id ) {
-        p_in("retrying snapshot read for server %d", srv_id);
-        if (srv_to_join_->need_to_reconnect()) {
-            p_in("rpc client for %d needs reconnection", srv_id);
-
-            ptr<raft_params> params = ctx_->get_params();
-            uint64_t resp_timer_ms = srv_to_join_->get_resp_timer_us() / 1000;
-            if ( resp_timer_ms >= (uint64_t)params->heart_beat_interval_ *
-                                  raft_server::raft_limits_.response_limit_ ) {
-                p_in("response timeout: %" PRIu64 " ms, will not retry", resp_timer_ms);
-                clear_snapshot_sync_ctx(*srv_to_join_);
-                return;
+                // Clear this flag to avoid pre-vote rejection.
+                hb_alive_ = false;
+                ASYNC_RETURN_VOID;
             }
 
-            ptr<srv_config> s_config =
-                srv_config::deserialize( *srv_to_join_->get_config().serialize() );
-            bool succ = srv_to_join_->recreate_rpc(s_config, *ctx_);
-            if (!succ) {
-                // Reconnection failed.
-                p_wn("reconnection failed, will not retry");
-                clear_snapshot_sync_ctx(*srv_to_join_);
-                return;
+            if ( srv_to_join_snp_retry_required_ &&
+                 srv_to_join_ &&
+                 srv_to_join_->get_id() == srv_id ) {
+                p_in("retrying snapshot read for server %d", srv_id);
+                if (srv_to_join_->need_to_reconnect()) {
+                    p_in("rpc client for %d needs reconnection", srv_id);
+
+                    ptr<raft_params> params = ctx_->get_params();
+                    uint64_t resp_timer_ms = srv_to_join_->get_resp_timer_us() / 1000;
+                    if ( resp_timer_ms >= (uint64_t)params->heart_beat_interval_ *
+                                          raft_server::raft_limits_.response_limit_ ) {
+                        p_in("response timeout: %" PRIu64 " ms, will not retry", resp_timer_ms);
+                        clear_snapshot_sync_ctx(*srv_to_join_);
+                        ASYNC_RETURN_VOID;
+                    }
+
+                    ptr<srv_config> s_config =
+                        srv_config::deserialize( *srv_to_join_->get_config().serialize() );
+                    bool succ = srv_to_join_->recreate_rpc(s_config, *ctx_);
+                    if (!succ) {
+                        // Reconnection failed.
+                        p_wn("reconnection failed, will not retry");
+                        clear_snapshot_sync_ctx(*srv_to_join_);
+                        ASYNC_RETURN_VOID;
+                    }
+                }
+                ASYNC_AWAIT(sync_log_to_new_srv(0));
+                ASYNC_RETURN_VOID;
             }
-        }
-        sync_log_to_new_srv(0);
-        return;
-    }
 
-    auto pit = peers_.find(srv_id);
-    if (pit == peers_.end()) {
-        p_er("heartbeat handler error: server %d not exist", srv_id);
-        return;
-    }
+            auto pit = peers_.find(srv_id);
+            if (pit == peers_.end()) {
+                p_er("heartbeat handler error: server %d not exist", srv_id);
+                ASYNC_RETURN_VOID;
+            }
 
-    // To avoid freeing this pointer in the middle of this function.
-    ptr<peer> p = pit->second;
+            // To avoid freeing this pointer in the middle of this function.
+            ptr<peer> p = pit->second;
 
-    if (p->is_leave_flag_set()) {
-        // Leave request has been sent but not removed yet,
-        // increase the counter.
-        p->inc_hb_cnt_since_leave();
-        int32 cur_cnt = p->get_hb_cnt_since_leave();
-        p_in("peer %d is not responding for %d HBs since leave request",
-             p->get_id(), cur_cnt);
+            if (p->is_leave_flag_set()) {
+                // Leave request has been sent but not removed yet,
+                // increase the counter.
+                p->inc_hb_cnt_since_leave();
+                int32 cur_cnt = p->get_hb_cnt_since_leave();
+                p_in("peer %d is not responding for %d HBs since leave request",
+                     p->get_id(), cur_cnt);
 
-        if (cur_cnt >= raft_server::raft_limits_.leave_limit_) {
-            // Force remove the server.
-            p_er("force remove peer %d", p->get_id());
-            handle_join_leave_rpc_err(msg_type::leave_cluster_request, p);
-            return;
-        }
-    }
+                if (cur_cnt >= raft_server::raft_limits_.leave_limit_) {
+                    // Force remove the server.
+                    p_er("force remove peer %d", p->get_id());
+                    ASYNC_AWAIT(handle_join_leave_rpc_err(msg_type::leave_cluster_request, p));
+                    ASYNC_RETURN_VOID;
+                }
+            }
 
-    cb_func::Param param(id_, leader_, p->get_id());
-    uint64_t last_log_idx = log_store_->next_slot() - 1;
-    param.ctx = &last_log_idx;
-    CbReturnCode rc = ctx_->cb_func_.call(cb_func::HeartBeat, &param);
-    (void)rc;
+            cb_func::Param param(id_, leader_, p->get_id());
+            uint64_t last_log_idx = log_store_->next_slot() - 1;
+            param.ctx = &last_log_idx;
+            CbReturnCode rc = ctx_->cb_func_.call(cb_func::HeartBeat, &param);
+            (void)rc;
 
-    // Server is being shut down.
-    if (stopping_) {
-        p_wn("Triggered HB timer but server is shutting down");
-        return;
-    }
+            // Server is being shut down.
+            if (stopping_) {
+                p_wn("Triggered HB timer but server is shutting down");
+                ASYNC_RETURN_VOID;
+            }
 
-    if (!check_leadership_validity()) return;
+            if (!ASYNC_AWAIT(check_leadership_validity())) ASYNC_RETURN_VOID;
 
-    p_db("heartbeat timeout for %d", p->get_id());
-    if (role_ == srv_role::leader) {
-        update_target_priority();
-        request_append_entries(p);
-        {
-            std::lock_guard<std::mutex> guard(p->get_lock());
-            if (p->is_hb_enabled()) {
-                // Schedule another heartbeat if heartbeat is still enabled
-                schedule_task(p->get_hb_task(), p->get_current_hb_interval());
-                p_tr("reschedule heartbeat for peer %d", p->get_id());
+            p_db("heartbeat timeout for %d", p->get_id());
+            if (role_ == srv_role::leader) {
+                update_target_priority();
+                ASYNC_AWAIT(request_append_entries(p));
+                {
+                    std::lock_guard<std::mutex> guard(p->get_lock());
+                    if (p->is_hb_enabled()) {
+                        // Schedule another heartbeat if heartbeat is still enabled
+                        schedule_task(p->get_hb_task(), p->get_current_hb_interval());
+                        p_tr("reschedule heartbeat for peer %d", p->get_id());
+                    } else {
+                        p_db("heartbeat is disabled for peer %d", p->get_id());
+                    }
+                }
             } else {
-                p_db("heartbeat is disabled for peer %d", p->get_id());
+                p_wn("Receive a heartbeat event for %d "
+                     "while no longer as a leader", p->get_id());
             }
         }
-    } else {
-        p_wn("Receive a heartbeat event for %d "
-             "while no longer as a leader", p->get_id());
-    }
+    );
 }
 
 AsyncTask<void> raft_server::restart_election_timer() {

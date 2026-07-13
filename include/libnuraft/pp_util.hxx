@@ -21,6 +21,8 @@ limitations under the License.
 #ifndef _PP_UTIL_HXX_
 #define _PP_UTIL_HXX_
 
+#include "async_compat.hxx"
+
 #define __override__ override
 
 #define __nocopy__(clazz)                       \
@@ -37,7 +39,10 @@ limitations under the License.
     __nocopy__(clazz)
 
 #define auto_lock(lock)     std::lock_guard<std::mutex> guard(lock)
-#define recur_lock(lock)    std::unique_lock<std::recursive_mutex> guard(lock)
+// recur_lock(m): acquire the RecursiveCoroMutex `m`, binding `guard` to the RAII holder that releases on scope
+// exit.  Zero coroutine overhead on the reentrant fast-path (owner-thread compare + increment).  Must be used
+// inside an AsyncTask body.
+#define recur_lock(lock)    auto guard = ASYNC_AWAIT((lock).co_scoped_lock())
 
 #define sz_int      sizeof(int32)
 #define sz_ulong    sizeof(ulong)
