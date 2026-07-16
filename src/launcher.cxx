@@ -57,7 +57,9 @@ ptr<raft_server> raft_launcher::init(ptr<state_machine> sm,
 bool raft_launcher::shutdown(size_t time_limit_sec) {
     if (!raft_instance_) return false;
 
-    raft_instance_->shutdown();
+    // launcher::shutdown is a sync embedder-facing API; bridge raft_server::shutdown() (AsyncTask<void>) to a
+    // blocking call.  Only safe because this runs off-reactor by the embedder contract.
+    SYNC_BRIDGE(raft_instance_->shutdown());
     raft_instance_.reset();
 
     if (asio_listener_) {

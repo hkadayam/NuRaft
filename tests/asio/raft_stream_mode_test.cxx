@@ -28,7 +28,7 @@ using namespace raft_functional_common;
 
 namespace stream_functional_test {
 
-int launch_asio_servers(const std::vector<RaftAsioPkg*>& pkgs,
+AsyncTask<int> launch_asio_servers(const std::vector<RaftAsioPkg*>& pkgs,
                         bool enable_ssl,
                         bool use_global_asio = false,
                         bool use_bg_snapshot_io = true,
@@ -41,14 +41,14 @@ int launch_asio_servers(const std::vector<RaftAsioPkg*>& pkgs,
         pp->initServer(enable_ssl, use_global_asio, use_bg_snapshot_io, opt, true);
         raft_params param = pp->raftServer->get_current_params();
         param.max_log_gap_in_stream_ = 500;
-        pp->raftServer->update_params(param);
+        ASYNC_AWAIT(pp->raftServer->update_params(param));
     }
     // Wait longer than upper timeout.
     TestSuite::sleep_sec(1);
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int make_asio_group(const std::vector<RaftAsioPkg*>& pkgs) {
+AsyncTask<int> make_asio_group(const std::vector<RaftAsioPkg*>& pkgs) {
     size_t num_srvs = pkgs.size();
     CHK_GT(num_srvs, 0);
 
@@ -63,7 +63,7 @@ int make_asio_group(const std::vector<RaftAsioPkg*>& pkgs) {
         // Wait longer than upper timeout.
         TestSuite::sleep_sec(1);
     }
-    return 0;
+    ASYNC_RETURN(0);
 }
 
 static void async_handler(std::list<ulong>* idx_list,
@@ -78,7 +78,7 @@ static void async_handler(std::list<ulong>* idx_list,
     }
 }
 
-int append_log_in_non_stream(const std::vector<RaftPkg*>& pkgs,
+AsyncTask<int> append_log_in_non_stream(const std::vector<RaftPkg*>& pkgs,
                              RaftPkg& primary, 
                              size_t num) {
     std::list< ptr< cmd_result< ptr<buffer> > > > handlers;
@@ -86,8 +86,9 @@ int append_log_in_non_stream(const std::vector<RaftPkg*>& pkgs,
         std::string test_msg = "test" + std::to_string(ii);
         ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
         msg->put(test_msg);
+        std::vector< ptr<buffer> > __ae_logs{msg};
         ptr< cmd_result< ptr<buffer> > > ret =
-            primary.raftServer->append_entries_ext( {msg} );
+            ASYNC_AWAIT(primary.raftServer->append_entries_ext(__ae_logs));
 
         CHK_TRUE( ret->get_accepted() );
 
@@ -108,10 +109,10 @@ int append_log_in_non_stream(const std::vector<RaftPkg*>& pkgs,
 
     // Commit for S2
     primary.fNet->execReqResp();
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int drain_pending_reqs_queue(const std::vector<RaftPkg*>& pkgs,
+AsyncTask<int> drain_pending_reqs_queue(const std::vector<RaftPkg*>& pkgs,
                              const RaftPkg& primary,
                              std::string& secondary_endpoint,
                              int expected_delivery,
@@ -126,10 +127,10 @@ int drain_pending_reqs_queue(const std::vector<RaftPkg*>& pkgs,
     _msg("processed %zu requests to drain the queue\n", delivery_count);
     CHK_Z( wait_for_sm_exec(pkgs, COMMIT_TIMEOUT_SEC) );
     CHK_EQ( expected_delivery, delivery_count );
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int append_log_in_stream_without_delivery(const RaftPkg& primary,
+AsyncTask<int> append_log_in_stream_without_delivery(const RaftPkg& primary,
                                           std::string& secondary_endpoint, 
                                           size_t num,
                                           size_t expected_pending_reqs) {
@@ -138,8 +139,9 @@ int append_log_in_stream_without_delivery(const RaftPkg& primary,
         std::string test_msg = "stream test" + std::to_string(ii);
         ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
         msg->put(test_msg);
+        std::vector< ptr<buffer> > __ae_logs{msg};
         ptr< cmd_result< ptr<buffer> > > ret =
-            primary.raftServer->append_entries_ext( {msg} );
+            ASYNC_AWAIT(primary.raftServer->append_entries_ext(__ae_logs));
 
         CHK_TRUE( ret->get_accepted() );
 
@@ -147,44 +149,47 @@ int append_log_in_stream_without_delivery(const RaftPkg& primary,
     }
     CHK_EQ( expected_pending_reqs, 
             primary.fNet->getNumPendingReqs(secondary_endpoint) );
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int activate_stream(RaftPkg& primary, 
+AsyncTask<int> activate_stream(RaftPkg& primary, 
                     std::string& secondary_endpoint) {
     std::string enable_msg = "enable stream";
     ptr<buffer> enable_buffer = buffer::alloc(enable_msg.size() + 1);
     enable_buffer->put(enable_msg);
+    std::vector< ptr<buffer> > __ae_logs{enable_buffer};
     ptr< cmd_result< ptr<buffer> > > enable_ret =
-        primary.raftServer->append_entries_ext( {enable_buffer} );
+        ASYNC_AWAIT(primary.raftServer->append_entries_ext(__ae_logs));
     CHK_TRUE( enable_ret->get_accepted() );
     primary.fNet->execReqResp();
     primary.fNet->execReqResp();
     CHK_Z( primary.fNet->getNumPendingReqs(secondary_endpoint) );
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-void update_stream_params(const std::vector<RaftPkg*>& pkgs,
-                          int max_log_gap_in_stream) {
+AsyncTask<void> update_stream_params(const std::vector<RaftPkg*>& pkgs,
+                                     int max_log_gap_in_stream) {
     for (auto& entry: pkgs) {
         RaftPkg* pp = entry;
         raft_params param = pp->raftServer->get_current_params();
         param.max_log_gap_in_stream_ = max_log_gap_in_stream;
-        pp->raftServer->update_params(param);
+        ASYNC_AWAIT(pp->raftServer->update_params(param));
     }
+    ASYNC_RETURN_VOID;
 }
 
-void update_max_fly_bytes_params(const std::vector<RaftPkg*>& pkgs,
-                          int max_bytes_in_flight_in_stream) {
+AsyncTask<void> update_max_fly_bytes_params(const std::vector<RaftPkg*>& pkgs,
+                                            int max_bytes_in_flight_in_stream) {
     for (auto& entry: pkgs) {
         RaftPkg* pp = entry;
         raft_params param = pp->raftServer->get_current_params();
         param.max_bytes_in_flight_in_stream_ = max_bytes_in_flight_in_stream;
-        pp->raftServer->update_params(param);
+        ASYNC_AWAIT(pp->raftServer->update_params(param));
     }
+    ASYNC_RETURN_VOID;
 }
 
-int stream_basic_function_test() {
+AsyncTask<int> stream_basic_function_test() {
     reset_log_files();
 
     std::string s1_addr = "tcp://127.0.0.1:20010";
@@ -197,17 +202,17 @@ int stream_basic_function_test() {
     std::vector<RaftAsioPkg*> pkgs = {&s1, &s2, &s3};
 
     _msg("launching asio-raft servers\n");
-    CHK_Z( launch_asio_servers(pkgs, false) );
+    CHK_Z( ASYNC_AWAIT( launch_asio_servers(pkgs, false) ) );
 
     _msg("organizing raft group\n");
-    CHK_Z( make_asio_group(pkgs) );
+    CHK_Z( ASYNC_AWAIT( make_asio_group(pkgs) ) );
 
     // Set async.
     for (auto& entry: pkgs) {
         RaftAsioPkg* pp = entry;
         raft_params param = pp->raftServer->get_current_params();
         param.return_method_ = raft_params::async_handler;
-        pp->raftServer->update_params(param);
+        ASYNC_AWAIT(pp->raftServer->update_params(param));
     }
 
     // Append messages asynchronously.
@@ -219,8 +224,9 @@ int stream_basic_function_test() {
         std::string test_msg = "test" + std::to_string(ii);
         ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
         msg->put(test_msg);
+        std::vector< ptr<buffer> > __ae_logs{msg};
         ptr< cmd_result< ptr<buffer> > > ret =
-            s1.raftServer->append_entries_ext( {msg} );
+            ASYNC_AWAIT(s1.raftServer->append_entries_ext(__ae_logs));
 
         cmd_result< ptr<buffer> >::handler_type my_handler =
             std::bind( async_handler,
@@ -244,16 +250,16 @@ int stream_basic_function_test() {
     CHK_OK( s2.getTestSm()->isSame( *s1.getTestSm() ) );
     CHK_OK( s3.getTestSm()->isSame( *s1.getTestSm() ) );
 
-    s1.raftServer->shutdown();
-    s2.raftServer->shutdown();
-    s3.raftServer->shutdown();
+    ASYNC_AWAIT(s1.raftServer->shutdown());
+    ASYNC_AWAIT(s2.raftServer->shutdown());
+    ASYNC_AWAIT(s3.raftServer->shutdown());
     TestSuite::sleep_sec(1, "shutting down");
 
     SimpleLogger::shutdown();
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int enable_and_disable_stream_mode_test() {
+AsyncTask<int> enable_and_disable_stream_mode_test() {
     reset_log_files();
     ptr<FakeNetworkBase> f_base = cs_new<FakeNetworkBase>();
 
@@ -266,64 +272,64 @@ int enable_and_disable_stream_mode_test() {
     RaftPkg s3(f_base, 3, s3_addr);
     std::vector<RaftPkg*> pkgs = {&s1, &s2, &s3};
 
-    CHK_Z( launch_servers( pkgs ) );
-    CHK_Z( make_group( pkgs ) );
+    CHK_Z( ASYNC_AWAIT( launch_servers( pkgs ) ) );
+    CHK_Z( ASYNC_AWAIT( make_group( pkgs ) ) );
     for (auto& entry: pkgs) {
         RaftPkg* pp = entry;
         raft_params param = pp->raftServer->get_current_params();
         param.return_method_ = raft_params::async_handler;
-        pp->raftServer->update_params(param);
+        ASYNC_AWAIT(pp->raftServer->update_params(param));
     }
 
     // Append 10 logs in non-stream mode
-    CHK_Z( append_log_in_non_stream(pkgs, s1, 10) );
+    CHK_Z( ASYNC_AWAIT( append_log_in_non_stream(pkgs, s1, 10) ) );
     CHK_Z( s1.fNet->getNumPendingReqs(s2_addr) );
 
     // Set stream mode params
-    update_stream_params(pkgs, 500);
+    ASYNC_AWAIT(update_stream_params(pkgs, 500));
 
     // Append 1 log to enable stream
-    CHK_Z( activate_stream(s1, s2_addr) );
+    CHK_Z( ASYNC_AWAIT( activate_stream(s1, s2_addr) ) );
 
     // Append 10 logs in stream mode, pending reqs > 1
-    CHK_Z( append_log_in_stream_without_delivery(s1, s2_addr, 10, 10) );
+    CHK_Z( ASYNC_AWAIT( append_log_in_stream_without_delivery(s1, s2_addr, 10, 10) ) );
 
     // Disable stream mode
-    update_stream_params(pkgs, 0);
+    ASYNC_AWAIT(update_stream_params(pkgs, 0));
 
     // Send one more log, it get the busy lock
-    CHK_Z( append_log_in_stream_without_delivery(s1, s2_addr, 1, 11) );
+    CHK_Z( ASYNC_AWAIT( append_log_in_stream_without_delivery(s1, s2_addr, 1, 11) ) );
 
     // Send one more log, it can't get the busy lock
-    CHK_Z( append_log_in_stream_without_delivery(s1, s2_addr, 1, 11) );
+    CHK_Z( ASYNC_AWAIT( append_log_in_stream_without_delivery(s1, s2_addr, 1, 11) ) );
 
     // S1 and S2 should have the same data.
     // 11 pending requests, 1 for commit and skipped entry, 1 for final commit
     // 13 requests prove that the lock works correctly
-    CHK_Z( drain_pending_reqs_queue(pkgs, s1, s2_addr, 13) );
+    CHK_Z( ASYNC_AWAIT( drain_pending_reqs_queue(pkgs, s1, s2_addr, 13) ) );
     CHK_OK( s2.getTestSm()->isSame( *s1.getTestSm() ) );
     CHK_OK( s3.getTestSm()->isSame( *s1.getTestSm() ) );
 
     // Re-enable stream mode
-    update_stream_params(pkgs, 500);
-    CHK_Z( activate_stream(s1, s2_addr) );
-    CHK_Z( append_log_in_stream_without_delivery(s1, s2_addr, 10, 10) );
+    ASYNC_AWAIT(update_stream_params(pkgs, 500));
+    CHK_Z( ASYNC_AWAIT( activate_stream(s1, s2_addr) ) );
+    CHK_Z( ASYNC_AWAIT( append_log_in_stream_without_delivery(s1, s2_addr, 10, 10) ) );
     // 10 pending requests, 10 commit requests
-    CHK_Z( drain_pending_reqs_queue(pkgs, s1, s2_addr, 20) );
+    CHK_Z( ASYNC_AWAIT( drain_pending_reqs_queue(pkgs, s1, s2_addr, 20) ) );
     CHK_OK( s2.getTestSm()->isSame( *s1.getTestSm() ) );
     CHK_OK( s3.getTestSm()->isSame( *s1.getTestSm() ) );
 
     print_stats(pkgs);
 
-    s1.raftServer->shutdown();
-    s2.raftServer->shutdown();
-    s3.raftServer->shutdown();
+    ASYNC_AWAIT(s1.raftServer->shutdown());
+    ASYNC_AWAIT(s2.raftServer->shutdown());
+    ASYNC_AWAIT(s3.raftServer->shutdown());
 
     f_base->destroy();
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int activate_and_deactivate_stream_mode_test() {
+AsyncTask<int> activate_and_deactivate_stream_mode_test() {
     reset_log_files();
     ptr<FakeNetworkBase> f_base = cs_new<FakeNetworkBase>();
 
@@ -334,31 +340,31 @@ int activate_and_deactivate_stream_mode_test() {
     RaftPkg s2(f_base, 2, s2_addr);
     std::vector<RaftPkg*> pkgs = {&s1, &s2};
 
-    CHK_Z( launch_servers( pkgs ) );
-    CHK_Z( make_group( pkgs ) );
+    CHK_Z( ASYNC_AWAIT( launch_servers( pkgs ) ) );
+    CHK_Z( ASYNC_AWAIT( make_group( pkgs ) ) );
     for (auto& entry: pkgs) {
         RaftPkg* pp = entry;
         raft_params param = pp->raftServer->get_current_params();
         param.return_method_ = raft_params::async_handler;
         // avoid send snapshot twice
         param.reserved_log_items_ = 5;
-        pp->raftServer->update_params(param);
+        ASYNC_AWAIT(pp->raftServer->update_params(param));
     }
 
     // Set stream mode params
-    update_stream_params(pkgs, 500);
+    ASYNC_AWAIT(update_stream_params(pkgs, 500));
 
     // Append 1 log to enable stream
-    CHK_Z( activate_stream(s1, s2_addr) );
+    CHK_Z( ASYNC_AWAIT( activate_stream(s1, s2_addr) ) );
 
     // Append 10 logs in stream mode, pending reqs > 1
-    CHK_Z( append_log_in_stream_without_delivery(s1, s2_addr, 10, 10) );
+    CHK_Z( ASYNC_AWAIT( append_log_in_stream_without_delivery(s1, s2_addr, 10, 10) ) );
     // 10 pending requests, 10 commit requests
-    CHK_Z( drain_pending_reqs_queue(pkgs, s1, s2_addr, 20) );
+    CHK_Z( ASYNC_AWAIT( drain_pending_reqs_queue(pkgs, s1, s2_addr, 20) ) );
 
     // Remove s2 and then add back
     s1.dbgLog(" --- remove S2---");
-    s1.raftServer->remove_srv( s2.getTestMgr()->get_srv_config()->get_id() );
+    ASYNC_AWAIT(s1.raftServer->remove_srv( s2.getTestMgr()->get_srv_config()->get_id() ));
 
     // Leave req/resp.
     s1.fNet->execReqResp();
@@ -383,29 +389,29 @@ int activate_and_deactivate_stream_mode_test() {
     CHK_Z( s1.fNet->getNumPendingReqs(s2_addr) );
 
     // Append two logs, in non-stream mode, it only generate 1 reqs
-    CHK_Z( append_log_in_stream_without_delivery(s1, s2_addr, 1, 1) );
-    CHK_Z( append_log_in_stream_without_delivery(s1, s2_addr, 1, 1) );
+    CHK_Z( ASYNC_AWAIT( append_log_in_stream_without_delivery(s1, s2_addr, 1, 1) ) );
+    CHK_Z( ASYNC_AWAIT( append_log_in_stream_without_delivery(s1, s2_addr, 1, 1) ) );
 
     // Activate stream mode
     // 3 reqs: log 16, log 17 + commit 16, commit 17
-    CHK_Z( drain_pending_reqs_queue(pkgs, s1, s2_addr, 3) );
+    CHK_Z( ASYNC_AWAIT( drain_pending_reqs_queue(pkgs, s1, s2_addr, 3) ) );
 
     // Append 10 logs in stream mode, pending reqs > 1
-    CHK_Z( append_log_in_stream_without_delivery(s1, s2_addr, 10, 10) );
+    CHK_Z( ASYNC_AWAIT( append_log_in_stream_without_delivery(s1, s2_addr, 10, 10) ) );
     // 10 pending requests, 10 commit requests
-    CHK_Z( drain_pending_reqs_queue(pkgs, s1, s2_addr, 20) );
+    CHK_Z( ASYNC_AWAIT( drain_pending_reqs_queue(pkgs, s1, s2_addr, 20) ) );
     CHK_OK( s2.getTestSm()->isSame( *s1.getTestSm() ) );
 
     print_stats(pkgs);
 
-    s1.raftServer->shutdown();
-    s2.raftServer->shutdown();
+    ASYNC_AWAIT(s1.raftServer->shutdown());
+    ASYNC_AWAIT(s2.raftServer->shutdown());
 
     f_base->destroy();
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int stream_mode_base_throttling_test() {
+AsyncTask<int> stream_mode_base_throttling_test() {
     reset_log_files();
     ptr<FakeNetworkBase> f_base = cs_new<FakeNetworkBase>();
 
@@ -416,44 +422,44 @@ int stream_mode_base_throttling_test() {
     RaftPkg s2(f_base, 2, s2_addr);
     std::vector<RaftPkg*> pkgs = {&s1, &s2};
 
-    CHK_Z( launch_servers( pkgs ) );
-    CHK_Z( make_group( pkgs ) );
+    CHK_Z( ASYNC_AWAIT( launch_servers( pkgs ) ) );
+    CHK_Z( ASYNC_AWAIT( make_group( pkgs ) ) );
     for (auto& entry: pkgs) {
         RaftPkg* pp = entry;
         raft_params param = pp->raftServer->get_current_params();
         param.return_method_ = raft_params::async_handler;
-        pp->raftServer->update_params(param);
+        ASYNC_AWAIT(pp->raftServer->update_params(param));
     }
 
     // Set stream mode params
     int max_gap = 500;
-    update_stream_params(pkgs, max_gap);
+    ASYNC_AWAIT(update_stream_params(pkgs, max_gap));
 
     // Append 1 log to enable stream
-    CHK_Z( activate_stream(s1, s2_addr) );
+    CHK_Z( ASYNC_AWAIT( activate_stream(s1, s2_addr) ) );
 
     // Append number of max gap logs in stream mode
-    CHK_Z( append_log_in_stream_without_delivery(s1, s2_addr, max_gap, max_gap) );
+    CHK_Z( ASYNC_AWAIT( append_log_in_stream_without_delivery(s1, s2_addr, max_gap, max_gap) ) );
 
     // Send one more log, pending reqs should not increase
-    CHK_Z( append_log_in_stream_without_delivery(s1, s2_addr, 1, max_gap) );
+    CHK_Z( ASYNC_AWAIT( append_log_in_stream_without_delivery(s1, s2_addr, 1, max_gap) ) );
     
     // Need 2 * max_gap, because every append log need one commit request
     int expected_delivery = 2 * max_gap + 1;
-    CHK_Z( drain_pending_reqs_queue(pkgs, s1, s2_addr,
-                                    expected_delivery, expected_delivery) );
+    CHK_Z( ASYNC_AWAIT( drain_pending_reqs_queue(pkgs, s1, s2_addr,
+                                    expected_delivery, expected_delivery) ) );
     CHK_OK( s2.getTestSm()->isSame( *s1.getTestSm() ) );
 
     print_stats(pkgs);
 
-    s1.raftServer->shutdown();
-    s2.raftServer->shutdown();
+    ASYNC_AWAIT(s1.raftServer->shutdown());
+    ASYNC_AWAIT(s2.raftServer->shutdown());
 
     f_base->destroy();
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int stream_mode_flying_bytes_throttling_test() {
+AsyncTask<int> stream_mode_flying_bytes_throttling_test() {
     reset_log_files();
     ptr<FakeNetworkBase> f_base = cs_new<FakeNetworkBase>();
 
@@ -464,46 +470,46 @@ int stream_mode_flying_bytes_throttling_test() {
     RaftPkg s2(f_base, 2, s2_addr);
     std::vector<RaftPkg*> pkgs = {&s1, &s2};
 
-    CHK_Z( launch_servers( pkgs ) );
-    CHK_Z( make_group( pkgs ) );
+    CHK_Z( ASYNC_AWAIT( launch_servers( pkgs ) ) );
+    CHK_Z( ASYNC_AWAIT( make_group( pkgs ) ) );
     for (auto& entry: pkgs) {
         RaftPkg* pp = entry;
         raft_params param = pp->raftServer->get_current_params();
         param.return_method_ = raft_params::async_handler;
-        pp->raftServer->update_params(param);
+        ASYNC_AWAIT(pp->raftServer->update_params(param));
     }
 
     // Set stream mode and max flying bytes params
     // idx 0-9, size is 13, idx 10-99, size is 14
     int max_bytes_in_flight = 13 * 9;
-    update_stream_params(pkgs, 500);
-    update_max_fly_bytes_params(pkgs, max_bytes_in_flight);
+    ASYNC_AWAIT(update_stream_params(pkgs, 500));
+    ASYNC_AWAIT(update_max_fly_bytes_params(pkgs, max_bytes_in_flight));
 
     // Append 1 log to enable stream
-    CHK_Z( activate_stream(s1, s2_addr) );
+    CHK_Z( ASYNC_AWAIT( activate_stream(s1, s2_addr) ) );
 
     // Append number of max gap logs in stream mode
-    CHK_Z( append_log_in_stream_without_delivery(s1, s2_addr, 10, 10) );
+    CHK_Z( ASYNC_AWAIT( append_log_in_stream_without_delivery(s1, s2_addr, 10, 10) ) );
 
     // Send one more log, pending reqs should not increase
-    CHK_Z( append_log_in_stream_without_delivery(s1, s2_addr, 1, 10) );
+    CHK_Z( ASYNC_AWAIT( append_log_in_stream_without_delivery(s1, s2_addr, 1, 10) ) );
 
     // Need 2 * max_gap, because every append log need one commit request
     int expected_delivery = 2 * 10 + 1;
-    CHK_Z( drain_pending_reqs_queue(pkgs, s1, s2_addr,
-                                    expected_delivery, expected_delivery) );
+    CHK_Z( ASYNC_AWAIT( drain_pending_reqs_queue(pkgs, s1, s2_addr,
+                                    expected_delivery, expected_delivery) ) );
     CHK_OK( s2.getTestSm()->isSame( *s1.getTestSm() ) );
 
     print_stats(pkgs);
 
-    s1.raftServer->shutdown();
-    s2.raftServer->shutdown();
+    ASYNC_AWAIT(s1.raftServer->shutdown());
+    ASYNC_AWAIT(s2.raftServer->shutdown());
 
     f_base->destroy();
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int snapshot_transmission_in_stream_mode() {
+AsyncTask<int> snapshot_transmission_in_stream_mode() {
     reset_log_files();
     ptr<FakeNetworkBase> f_base = cs_new<FakeNetworkBase>();
 
@@ -516,37 +522,37 @@ int snapshot_transmission_in_stream_mode() {
     RaftPkg s3(f_base, 3, s3_addr);
     std::vector<RaftPkg*> pkgs = {&s1, &s2, &s3};
 
-    CHK_Z( launch_servers( pkgs ) );
-    CHK_Z( make_group( pkgs ) );
+    CHK_Z( ASYNC_AWAIT( launch_servers( pkgs ) ) );
+    CHK_Z( ASYNC_AWAIT( make_group( pkgs ) ) );
     for (auto& entry: pkgs) {
         RaftPkg* pp = entry;
         raft_params param = pp->raftServer->get_current_params();
         param.return_method_ = raft_params::async_handler;
-        pp->raftServer->update_params(param);
+        ASYNC_AWAIT(pp->raftServer->update_params(param));
     }
 
     // Append 10 logs in non-stream mode
-    CHK_Z( append_log_in_non_stream(pkgs, s1, 10) );
+    CHK_Z( ASYNC_AWAIT( append_log_in_non_stream(pkgs, s1, 10) ) );
     CHK_Z( s1.fNet->getNumPendingReqs(s2_addr) );
     
     // Set stream mode params
-    update_stream_params(pkgs, 500);
+    ASYNC_AWAIT(update_stream_params(pkgs, 500));
 
     // Append 1 log to enable stream
-    CHK_Z( activate_stream(s1, s2_addr) );
+    CHK_Z( ASYNC_AWAIT( activate_stream(s1, s2_addr) ) );
 
     // Append 10 logs in stream mode
-    CHK_Z( append_log_in_stream_without_delivery(s1, s2_addr, 10, 10) );
+    CHK_Z( ASYNC_AWAIT( append_log_in_stream_without_delivery(s1, s2_addr, 10, 10) ) );
 
     // Send it to S2 only, S3 will be lagging behind.
     // 10 pending requests, 10 commit requests
-    CHK_Z( drain_pending_reqs_queue(pkgs, s1, s2_addr, 20, 100, "S2") );
+    CHK_Z( ASYNC_AWAIT( drain_pending_reqs_queue(pkgs, s1, s2_addr, 20, 100, "S2") ) );
 
     // Remember the current commit index.
     uint64_t committed_index = s1.raftServer->get_committed_log_idx();
 
     // Create a manual snapshot.
-    ulong log_idx = s1.raftServer->create_snapshot();
+    ulong log_idx = ASYNC_AWAIT(s1.raftServer->create_snapshot());
     CHK_EQ( committed_index, log_idx );
     CHK_EQ( log_idx, s1.raftServer->get_last_snapshot_idx() );
 
@@ -576,20 +582,20 @@ int snapshot_transmission_in_stream_mode() {
     CHK_Z( s1.getTestSm()->getNumOpenedUserCtxs() );
 
     // Append two logs, it only generate 1 reqs for S3
-    CHK_Z( append_log_in_stream_without_delivery(s1, s3_addr, 1, 1) );
-    CHK_Z( append_log_in_stream_without_delivery(s1, s3_addr, 1, 1) );
+    CHK_Z( ASYNC_AWAIT( append_log_in_stream_without_delivery(s1, s3_addr, 1, 1) ) );
+    CHK_Z( ASYNC_AWAIT( append_log_in_stream_without_delivery(s1, s3_addr, 1, 1) ) );
 
     // Peer in stream mode will generate more requests, so drain S2.
     // Enable stream mode for S3.
     // 2 pending requests, 2 commit requests
-    CHK_Z( drain_pending_reqs_queue(pkgs, s1, s2_addr, 4) );
+    CHK_Z( ASYNC_AWAIT( drain_pending_reqs_queue(pkgs, s1, s2_addr, 4) ) );
     CHK_Z( s1.fNet->getNumPendingReqs(s2_addr) );
     CHK_Z( s1.fNet->getNumPendingReqs(s3_addr) );
 
     // Append 10 logs in stream mode again
     // 10 pending requests, 10 commit requests
-    CHK_Z( append_log_in_stream_without_delivery(s1, s3_addr, 10, 10) );
-    CHK_Z( drain_pending_reqs_queue(pkgs, s1, s3_addr, 20) );
+    CHK_Z( ASYNC_AWAIT( append_log_in_stream_without_delivery(s1, s3_addr, 10, 10) ) );
+    CHK_Z( ASYNC_AWAIT( drain_pending_reqs_queue(pkgs, s1, s3_addr, 20) ) );
 
     // State machine should still be identical.
     CHK_OK( s2.getTestSm()->isSame( *s1.getTestSm() ) );
@@ -597,12 +603,12 @@ int snapshot_transmission_in_stream_mode() {
 
     print_stats(pkgs);
 
-    s1.raftServer->shutdown();
-    s2.raftServer->shutdown();
-    s3.raftServer->shutdown();
+    ASYNC_AWAIT(s1.raftServer->shutdown());
+    ASYNC_AWAIT(s2.raftServer->shutdown());
+    ASYNC_AWAIT(s3.raftServer->shutdown());
 
     f_base->destroy();
-    return 0;
+    ASYNC_RETURN(0);
 }
 
 }  // namespace stream_functional_test;

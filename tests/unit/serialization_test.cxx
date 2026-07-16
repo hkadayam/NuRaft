@@ -45,7 +45,7 @@ ulong long_val(int val) {
     return base + (ulong)val;
 }
 
-int srv_config_test() {
+AsyncTask<int> srv_config_test() {
     ptr<srv_config> srv_conf
                     ( cs_new<srv_config>
                       ( rnd(),
@@ -57,7 +57,7 @@ int srv_config_test() {
     CHK_EQ( srv_conf->get_endpoint(), srv_conf1->get_endpoint() );
     CHK_EQ( srv_conf->get_id(), srv_conf1->get_id() );
 
-    return 0;
+    ASYNC_RETURN(0);
 }
 
 ptr<cluster_config> generate_random_config() {
@@ -73,7 +73,7 @@ ptr<cluster_config> generate_random_config() {
     return conf;
 }
 
-int cluster_config_test() {
+AsyncTask<int> cluster_config_test() {
     ptr<cluster_config> conf = generate_random_config();
     ptr<buffer> conf_buf(conf->serialize());
 
@@ -92,7 +92,7 @@ int cluster_config_test() {
         CHK_EQ( (*it)->get_endpoint(), (*it1)->get_endpoint() );
     }
 
-    return 0;
+    ASYNC_RETURN(0);
 }
 
 ptr<snapshot> generate_random_snapshot() {
@@ -105,7 +105,7 @@ ptr<snapshot> generate_random_snapshot() {
     return snp;
 }
 
-int snapshot_test() {
+AsyncTask<int> snapshot_test() {
     ptr<snapshot> snp = generate_random_snapshot();
     ptr<buffer> snp_buf(snp->serialize());
 
@@ -127,10 +127,10 @@ int snapshot_test() {
         CHK_EQ( (*it)->get_id(), (*it1)->get_id() );
         CHK_EQ( (*it)->get_endpoint(), (*it1)->get_endpoint() );
     }
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int snapshot_sync_req_test(bool done) {
+AsyncTask<int> snapshot_sync_req_test(bool done) {
     ptr<buffer> rnd_buf(buffer::alloc(rnd()));
     for (size_t i = 0; i < rnd_buf->size(); ++i) {
         rnd_buf->put((byte)(rnd()));
@@ -168,10 +168,10 @@ int snapshot_sync_req_test(bool done) {
         CHK_EQ( *(d + i), *(d1 + i) );
     }
 
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int snapshot_sync_req_zero_buffer_test(bool done) {
+AsyncTask<int> snapshot_sync_req_zero_buffer_test(bool done) {
     ptr<snapshot> snp = generate_random_snapshot();
     ptr<snapshot_sync_req> sync_req
                            ( cs_new<snapshot_sync_req>
@@ -194,10 +194,10 @@ int snapshot_sync_req_zero_buffer_test(bool done) {
     CHK_EQ( snp->get_last_config()->get_prev_log_idx(),
             snp3.get_last_config()->get_prev_log_idx() );
 
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-[[maybe_unused]] static int compare_log_entries(const ptr<log_entry>& e1, const ptr<log_entry>& e2) {
+[[maybe_unused]] static AsyncTask<int> compare_log_entries(const ptr<log_entry>& e1, const ptr<log_entry>& e2) {
     CHK_EQ(e1->get_term(), e2->get_term());
     CHK_EQ(e1->get_val_type(), e2->get_val_type());
     CHK_EQ(e1->get_buf().size(), e2->get_buf().size());
@@ -206,7 +206,7 @@ int snapshot_sync_req_zero_buffer_test(bool done) {
         byte b2 = e2->get_buf().get_byte();
         CHK_EQ(b1, b2);
     }
-    return 0;
+    ASYNC_RETURN(0);
 }
 
 // CRC covers value bytes only (matches log_entry::compute_chain_crc / upstream nuraft).
@@ -220,7 +220,7 @@ int snapshot_sync_req_zero_buffer_test(bool done) {
     return c;
 }
 
-int log_entry_test() {
+AsyncTask<int> log_entry_test() {
     // Single-buffer ctor — basic accessors + crc.  bufs_ is [hdr, data]; total_size and CRC cover the whole chain.
     ptr<buffer> data = buffer::alloc(24 + rnd() % 100);
     for (size_t i = 0; i < data->size(); ++i) {
@@ -284,10 +284,10 @@ int log_entry_test() {
         CHK_EQ(coalesced.get_byte(), c->get_byte());
     }
 
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int custom_notification_msg_test(bool empty_context) {
+AsyncTask<int> custom_notification_msg_test(bool empty_context) {
     custom_notification_msg orig_msg;
     orig_msg.type_ = custom_notification_msg::out_of_log_range_warning;
 
@@ -314,10 +314,10 @@ int custom_notification_msg_test(bool empty_context) {
         CHK_EQ(MSG_STR, result_str);
     }
 
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int out_of_log_msg_test() {
+AsyncTask<int> out_of_log_msg_test() {
     out_of_log_msg orig_msg;
     orig_msg.start_idx_of_leader_ = 1234;
 
@@ -325,7 +325,7 @@ int out_of_log_msg_test() {
     ptr<out_of_log_msg> dec_msg = out_of_log_msg::deserialize(*enc_msg);
 
     CHK_EQ( orig_msg.start_idx_of_leader_, dec_msg->start_idx_of_leader_ );
-    return 0;
+    ASYNC_RETURN(0);
 }
 
 }  // namespace serialization_test;

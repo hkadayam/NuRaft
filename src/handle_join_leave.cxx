@@ -381,7 +381,7 @@ AsyncTask<void> raft_server::sync_log_to_new_srv(ulong start_idx) {
 
     } else {
         int32 size_to_sync = std::min(gap, (ulong)params->log_sync_batch_size_);
-        ptr<buffer> log_pack = log_store_->pack(start_idx, size_to_sync);
+        ptr<buffer> log_pack = ASYNC_AWAIT(log_store_->pack(start_idx, size_to_sync));
         p_db( "size to sync: %d, log_pack size %zu\n",
               size_to_sync, log_pack->size() );
         req = cs_new<req_msg>( state_->get_term(),

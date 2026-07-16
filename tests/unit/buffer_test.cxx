@@ -30,7 +30,7 @@ using namespace nuraft;
 
 namespace buffer_test {
 
-int buffer_basic_test(size_t buf_size) {
+AsyncTask<int> buffer_basic_test(size_t buf_size) {
     ptr<buffer> buf = buffer::alloc(buf_size);
 
     uint seed = (uint)std::chrono::system_clock::now()
@@ -131,10 +131,10 @@ int buffer_basic_test(size_t buf_size) {
         int32 val = buf4->get_int();
         CHK_EQ( i, val );
     }
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int buffer_serializer_test(bool little_endian) {
+AsyncTask<int> buffer_serializer_test(bool little_endian) {
     ptr<buffer> buf = buffer::alloc(100);
     buffer_serializer::endianness endian = (little_endian)
                                            ? buffer_serializer::LITTLE
@@ -255,7 +255,7 @@ int buffer_serializer_test(bool little_endian) {
     // Original buffer's cursor should not move.
     CHK_Z( buf->pos() );
 
-    return 0;
+    ASYNC_RETURN(0);
 }
 
 }  // namespace buffer_test;

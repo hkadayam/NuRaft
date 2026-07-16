@@ -32,7 +32,7 @@ void timer_invoke_handler(std::atomic<size_t>* counter) {
     if (counter) (*counter)++;
 }
 
-int timer_basic_test() {
+AsyncTask<int> timer_basic_test() {
     asio_service svc;
     std::atomic<size_t> counter(0);
     timer_task<void>::executor handler = std::bind( timer_invoke_handler,
@@ -54,10 +54,10 @@ int timer_basic_test() {
         count++;
     }
 
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int timer_cancel_test() {
+AsyncTask<int> timer_cancel_test() {
     asio_service svc;
     std::atomic<size_t> counter(0);
     timer_task<void>::executor handler = std::bind( timer_invoke_handler,
@@ -88,7 +88,7 @@ int timer_cancel_test() {
         count++;
     }
 
-    return 0;
+    ASYNC_RETURN(0);
 }
 
 }  // namespace timer_test;

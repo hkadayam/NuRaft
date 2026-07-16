@@ -541,20 +541,21 @@ public:
     { return state_->get_term(); }
 
     /**
-     * Get the term of the last log.
+     * Get the term of the last log.  Returns AsyncTask<ulong> — collapses to `ulong` in sync mode; coro
+     * callers `co_await` it.
      *
      * @return Term of the last log.
      */
-    ulong get_last_log_term() const
+    AsyncTask<ulong> get_last_log_term() const
     { return log_store_->term_at(get_last_log_idx()); }
 
     /**
-     * Get the term of given log index number.
+     * Get the term of given log index number.  Returns AsyncTask<ulong> — see get_last_log_term.
      *
      * @param log_idx Log index number
      * @return Term of given log.
      */
-    ulong get_log_term(ulong log_idx) const
+    AsyncTask<ulong> get_log_term(ulong log_idx) const
     { return log_store_->term_at(log_idx); }
 
     /**
@@ -1117,7 +1118,7 @@ protected:
         const std::function<void(const ptr<peer>&, int32_t)>& callback);
 
     AsyncTask<ptr<resp_msg>> handle_append_entries(req_msg& req);
-    ptr<resp_msg> handle_prevote_req(req_msg& req);
+    AsyncTask<ptr<resp_msg>> handle_prevote_req(req_msg& req);
     AsyncTask<ptr<resp_msg>> handle_vote_req(req_msg& req);
     AsyncTask<ptr<resp_msg>> handle_cli_req_prelock(req_msg& req, const req_ext_params& ext_params);
     AsyncTask<ptr<resp_msg>> handle_cli_req(req_msg& req,
@@ -1179,7 +1180,7 @@ protected:
     AsyncTask<void> handle_join_leave_rpc_err(msg_type t_msg, ptr<peer> p);
     void reset_srv_to_join();
     void reset_srv_to_leave();
-    ptr<req_msg> create_append_entries_req(ptr<peer>& pp, ulong custom_last_log_idx = 0);
+    AsyncTask<ptr<req_msg>> create_append_entries_req(ptr<peer>& pp, ulong custom_last_log_idx = 0);
     AsyncTask<ptr<req_msg>> create_sync_snapshot_req(ptr<peer>& pp,
                                           ulong last_log_idx,
                                           ulong term,

@@ -42,7 +42,7 @@ void run_blocking(folly::Executor::KeepAlive<> exec, Task&& t) {
     folly::coro::blockingWait(std::move(t).scheduleOn(exec));
 }
 
-int fast_path_already_durable_test() {
+AsyncTask<int> fast_path_already_durable_test() {
     durability_signal sig;
     sig.advance(100);
 
@@ -57,10 +57,10 @@ int fast_path_already_durable_test() {
     CHK_EQ(0u, sig.pending_waiters());
 
     // CPUThreadPoolExecutor's destructor joins; calling exec.join() explicitly hangs in folly 2024.08.
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int single_waiter_wakes_on_advance_test() {
+AsyncTask<int> single_waiter_wakes_on_advance_test() {
     durability_signal sig;
     folly::CPUThreadPoolExecutor exec(2);
 
@@ -86,10 +86,10 @@ int single_waiter_wakes_on_advance_test() {
     CHK_EQ(0u, sig.pending_waiters());
 
     // CPUThreadPoolExecutor's destructor joins; calling exec.join() explicitly hangs in folly 2024.08.
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int multi_waiter_partial_wake_test() {
+AsyncTask<int> multi_waiter_partial_wake_test() {
     durability_signal sig;
     folly::CPUThreadPoolExecutor exec(4);
     folly::Executor::KeepAlive<> ka(&exec);
@@ -132,10 +132,10 @@ int multi_waiter_partial_wake_test() {
     CHK_EQ(0u, sig.pending_waiters());
 
     // CPUThreadPoolExecutor's destructor joins; calling exec.join() explicitly currently hangs.
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int monotonic_advance_ignores_stale_test() {
+AsyncTask<int> monotonic_advance_ignores_stale_test() {
     durability_signal sig;
     sig.advance(50);
     CHK_EQ(50u, sig.durable_lsn());
@@ -148,10 +148,10 @@ int monotonic_advance_ignores_stale_test() {
 
     sig.advance(75);
     CHK_EQ(75u, sig.durable_lsn());
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int race_advance_and_wait_test() {
+AsyncTask<int> race_advance_and_wait_test() {
     // Hammer wait_until and advance from multiple threads to exercise the post/self-remove interleavings.
     durability_signal sig;
     folly::CPUThreadPoolExecutor exec(4);
@@ -189,7 +189,7 @@ int race_advance_and_wait_test() {
     CHK_EQ(0u, sig.pending_waiters());
 
     // CPUThreadPoolExecutor's destructor joins; calling exec.join() explicitly hangs in folly 2024.08.
-    return 0;
+    ASYNC_RETURN(0);
 }
 
 }

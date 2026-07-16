@@ -321,13 +321,14 @@ AsyncTask<void> raft_server::request_vote(bool force_vote) {
 }
 
 AsyncTask<ptr<resp_msg>> raft_server::handle_vote_req(req_msg& req) {
+    ulong my_last_log_term = ASYNC_AWAIT(log_store_->last_entry())->get_term();
     p_in("[VOTE REQ] my role %s, from peer %d, "
          "log term: req %" PRIu64 " / mine %" PRIu64 "\n"
          "last idx: req %" PRIu64 " / mine %" PRIu64
          ", term: req %" PRIu64 " / mine %" PRIu64 "\n"
          "priority: target %d / mine %d, voted_for %d",
          srv_role_to_string(role_).c_str(),
-         req.get_src(), req.get_last_log_term(), log_store_->last_entry()->get_term(),
+         req.get_src(), req.get_last_log_term(), my_last_log_term,
          req.get_last_log_idx(), log_store_->next_slot()-1,
          req.get_term(), state_->get_term(),
          target_priority_, my_priority_, state_->get_voted_for());
@@ -339,8 +340,8 @@ AsyncTask<ptr<resp_msg>> raft_server::handle_vote_req(req_msg& req) {
                           req.get_src() ) );
 
     bool log_okay =
-        req.get_last_log_term() > log_store_->last_entry()->get_term() ||
-        ( req.get_last_log_term() == log_store_->last_entry()->get_term() &&
+        req.get_last_log_term() > my_last_log_term ||
+        ( req.get_last_log_term() == my_last_log_term &&
           log_store_->next_slot() - 1 <= req.get_last_log_idx() );
 
     bool grant =
@@ -436,7 +437,7 @@ AsyncTask<void> raft_server::handle_vote_resp(resp_msg& resp) {
     ASYNC_RETURN_VOID;
 }
 
-ptr<resp_msg> raft_server::handle_prevote_req(req_msg& req) {
+AsyncTask<ptr<resp_msg>> raft_server::handle_prevote_req(req_msg& req) {
     ulong next_idx_for_resp = 0;
     auto entry = peers_.find(req.get_src());
     if (entry == peers_.end()) {
@@ -451,7 +452,7 @@ ptr<resp_msg> raft_server::handle_prevote_req(req_msg& req) {
          "%s",
          srv_role_to_string(role_).c_str(),
          req.get_src(), req.get_last_log_term(),
-         log_store_->last_entry()->get_term(),
+         ASYNC_AWAIT(log_store_->last_entry())->get_term(),
          req.get_last_log_idx(), log_store_->next_slot()-1,
          req.get_term(), state_->get_term(),
          (hb_alive_) ? "HB alive" : "HB dead");
@@ -483,7 +484,7 @@ ptr<resp_msg> raft_server::handle_prevote_req(req_msg& req) {
         }
     }
 
-    return resp;
+    ASYNC_RETURN(resp);
 }
 
 AsyncTask<void> raft_server::handle_prevote_resp(resp_msg& resp) {
@@ -559,8 +560,7 @@ AsyncTask<void> raft_server::handle_prevote_resp(resp_msg& resp) {
     if (pre_vote_.abandoned_ >= election_quorum_size) {
         p_er("[PRE-VOTE DONE] this node has been removed, stepping down");
         cb_func::Param param(id_, leader_);
-        CbReturnCode rc = ctx_->cb_func_.call( cb_func::RemovedFromCluster,
-                                               &param );
+        CbReturnCode rc = ctx_->cb_func_.call(cb_func::RemovedFromCluster, &param);
         (void)rc;
         steps_to_down_ = 2;
     }

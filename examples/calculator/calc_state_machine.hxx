@@ -72,9 +72,9 @@ public:
         memcpy(&payload_out, bs.get_raw(log.size()), sizeof(op_payload));
     }
 
-    ptr<buffer> pre_commit(const ulong log_idx, buffer& data) {
+    AsyncTask<ptr<buffer>> pre_commit(const ulong log_idx, buffer& data) {
         // Nothing to do with pre-commit in this example.
-        return nullptr;
+        ASYNC_RETURN(nullptr);
     }
 
     folly::coro::Task<ptr<buffer>>
@@ -102,21 +102,23 @@ public:
         co_return ret;
     }
 
-    void commit_config(const ulong log_idx, ptr<cluster_config>& new_conf) {
+    AsyncTask<void> commit_config(const ulong log_idx, ptr<cluster_config>& new_conf) {
         // Nothing to do with configuration change. Just update committed index.
         last_committed_idx_ = log_idx;
+        ASYNC_RETURN_VOID;
     }
 
-    void rollback(const ulong log_idx, buffer& data) {
+    AsyncTask<void> rollback(const ulong log_idx, buffer& data) {
         // Nothing to do with rollback,
         // as this example doesn't do anything on pre-commit.
+        ASYNC_RETURN_VOID;
     }
 
-    int read_logical_snp_obj(snapshot& s,
-                             void*& user_snp_ctx,
-                             ulong obj_id,
-                             ptr<buffer>& data_out,
-                             bool& is_last_obj)
+    AsyncTask<int> read_logical_snp_obj(snapshot& s,
+                                        void*& user_snp_ctx,
+                                        ulong obj_id,
+                                        ptr<buffer>& data_out,
+                                        bool& is_last_obj)
     {
         ptr<snapshot_ctx> ctx = nullptr;
         {   std::lock_guard<std::mutex> ll(snapshots_lock_);
@@ -130,7 +132,7 @@ public:
                 //   this case without aborting the server.
                 data_out = nullptr;
                 is_last_obj = true;
-                return -1;
+                ASYNC_RETURN(-1);
             }
             ctx = entry->second;
         }
@@ -149,14 +151,14 @@ public:
             bs.put_u64( ctx->value_ );
             is_last_obj = true;
         }
-        return 0;
+        ASYNC_RETURN(0);
     }
 
-    void save_logical_snp_obj(snapshot& s,
-                              ulong& obj_id,
-                              buffer& data,
-                              bool is_first_obj,
-                              bool is_last_obj)
+    AsyncTask<void> save_logical_snp_obj(snapshot& s,
+                                         ulong& obj_id,
+                                         buffer& data,
+                                         bool is_first_obj,
+                                         bool is_last_obj)
     {
         if (obj_id == 0) {
             // Object ID == 0: it contains dummy value, create snapshot context.
@@ -176,16 +178,17 @@ public:
         }
         // Request next object.
         obj_id++;
+        ASYNC_RETURN_VOID;
     }
 
-    bool apply_snapshot(snapshot& s) {
+    AsyncTask<bool> apply_snapshot(snapshot& s) {
         std::lock_guard<std::mutex> ll(snapshots_lock_);
         auto entry = snapshots_.find(s.get_last_log_idx());
-        if (entry == snapshots_.end()) return false;
+        if (entry == snapshots_.end()) ASYNC_RETURN(false);
 
         ptr<snapshot_ctx> ctx = entry->second;
         cur_value_ = ctx->value_;
-        return true;
+        ASYNC_RETURN(true);
     }
 
     void free_user_snp_ctx(void*& user_snp_ctx) {

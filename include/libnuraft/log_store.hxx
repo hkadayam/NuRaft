@@ -58,7 +58,7 @@ public:
      * @return If no log entry exists: a dummy constant entry with
      *         value set to null and term set to zero.
      */
-    virtual ptr<log_entry> last_entry() const = 0;
+    virtual AsyncTask<ptr<log_entry>> last_entry() const = 0;
 
     /**
      * Append a log entry to store.
@@ -98,7 +98,7 @@ public:
      * @param end The end log index number (exclusive).
      * @return The log entries between [start, end).
      */
-    virtual ptr<std::vector<ptr<log_entry>>> log_entries(ulong start, ulong end) = 0;
+    virtual AsyncTask<ptr<std::vector<ptr<log_entry>>>> log_entries(ulong start, ulong end) = 0;
 
     /**
      * (Optional)
@@ -117,9 +117,9 @@ public:
      * @return The log entries between [start, end) and limited by the total size
      *         given by the batch_size_hint_in_bytes.
      */
-    virtual ptr<std::vector<ptr<log_entry>>> log_entries_ext(
+    virtual AsyncTask<ptr<std::vector<ptr<log_entry>>>> log_entries_ext(
             ulong start, ulong end, int64 batch_size_hint_in_bytes = 0) {
-        return log_entries(start, end);
+        ASYNC_RETURN(ASYNC_AWAIT(log_entries(start, end)));
     }
 
     /**
@@ -159,7 +159,7 @@ public:
      * @param cnt The number of logs to pack.
      * @return Packed (encoded) logs.
      */
-    virtual ptr<buffer> pack(ulong index, int32 cnt) = 0;
+    virtual AsyncTask<ptr<buffer>> pack(ulong index, int32 cnt) = 0;
 
     /**
      * Apply the log pack to current log store, starting from index.
@@ -179,25 +179,22 @@ public:
      * @param last_log_index Log index number that will be purged up to (inclusive).
      * @return `true` on success.
      */
-    virtual bool compact(ulong last_log_index) = 0;
+    virtual AsyncTask<bool> compact(ulong last_log_index) = 0;
 
+#ifndef NURAFT_CORO_MODE
     /**
-     * Compact the log store by purging all log entries,
-     * including the given log index number.
+     * Compact the log store by purging all log entries, including the given log index number.
      *
-     * Unlike `compact`, this API allows to execute the log compaction in background
-     * asynchronously, aiming at reducing the client-facing latency caused by the
-     * log compaction.
+     * Unlike `compact`, this API allows to execute the log compaction in background asynchronously, aiming at
+     * reducing the client-facing latency caused by the log compaction.  Sync-mode only — in coroutine mode
+     * nuraft calls `compact()` directly (which is `AsyncTask<bool>` and already non-blocking for the thread).
      *
-     * This function call may return immediately, but after this function
-     * call, following `start_index` should return `last_log_index + 1` even
-     * though the log compaction is still in progress. In the meantime, the
-     * actual job incurring disk IO can run in background. Once the job is done,
-     * `when_done` should be invoked.
+     * This function call may return immediately, but after this function call, following `start_index` should
+     * return `last_log_index + 1` even though the log compaction is still in progress.  In the meantime, the
+     * actual job incurring disk IO can run in background.  Once the job is done, `when_done` should be invoked.
      *
      * @param last_log_index Log index number that will be purged up to (inclusive).
-     * @param when_done Callback function that will be called after
-     *                  the log compaction is done.
+     * @param when_done Callback function that will be called after the log compaction is done.
      */
     virtual void compact_async(ulong last_log_index,
                                const async_result<bool>::handler_type& when_done) {
@@ -205,6 +202,7 @@ public:
         ptr<std::exception> exp(nullptr);
         when_done(rc, exp);
     }
+#endif
 
     /**
      * Synchronously flush all log entries in this log store to the backing storage
@@ -212,7 +210,7 @@ public:
      *
      * @return `true` on success.
      */
-    virtual bool flush() = 0;
+    virtual AsyncTask<bool> flush() = 0;
 
     /**
      * (Experimental)

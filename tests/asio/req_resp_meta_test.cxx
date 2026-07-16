@@ -183,7 +183,7 @@ bool test_read_resp_meta( std::atomic<size_t>* count,
     return true;
 }
 
-int message_meta_test(bool crc_on_entire_message) {
+AsyncTask<int> message_meta_test(bool crc_on_entire_message) {
     reset_log_files();
 
     std::string s1_addr = "127.0.0.1:20010";
@@ -221,10 +221,10 @@ int message_meta_test(bool crc_on_entire_message) {
 
         rr->setCrcOnEntireMessage(crc_on_entire_message);
     }
-    CHK_Z( launch_servers(pkgs, false) );
+    CHK_Z( ASYNC_AWAIT( launch_servers(pkgs, false) ) );
 
     _msg("organizing raft group\n");
-    CHK_Z( make_group(pkgs) );
+    CHK_Z( ASYNC_AWAIT( make_group(pkgs) ) );
 
     CHK_TRUE( s1.raftServer->is_leader() );
     CHK_EQ(1, s1.raftServer->get_leader());
@@ -238,7 +238,8 @@ int message_meta_test(bool crc_on_entire_message) {
         ptr<buffer> msg = buffer::alloc(sizeof(uint32_t) + msg_str.size());
         buffer_serializer bs(msg);
         bs.put_str(msg_str);
-        s1.raftServer->append_entries_ext( {msg} );
+        std::vector< ptr<buffer> > __ae_logs{msg};
+        ASYNC_AWAIT(s1.raftServer->append_entries_ext(__ae_logs));
     }
 
     TestSuite::sleep_sec(1, "wait for replication");
@@ -253,13 +254,13 @@ int message_meta_test(bool crc_on_entire_message) {
     _msg( "read resp callback %zu, write resp callback %zu\n",
           read_resp_cb_count.load(), write_resp_cb_count.load() );
 
-    s1.raftServer->shutdown();
-    s2.raftServer->shutdown();
-    s3.raftServer->shutdown();
+    ASYNC_AWAIT(s1.raftServer->shutdown());
+    ASYNC_AWAIT(s2.raftServer->shutdown());
+    ASYNC_AWAIT(s3.raftServer->shutdown());
     TestSuite::sleep_sec(1, "shutting down");
 
     SimpleLogger::shutdown();
-    return 0;
+    ASYNC_RETURN(0);
 }
 
 bool test_read_meta_random_denial( std::atomic<bool>* start_denial,
@@ -273,7 +274,7 @@ bool test_read_meta_random_denial( std::atomic<bool>* start_denial,
     return true;
 }
 
-int message_meta_random_denial_test() {
+AsyncTask<int> message_meta_random_denial_test() {
     reset_log_files();
 
     std::string s1_addr = "127.0.0.1:20010";
@@ -308,10 +309,10 @@ int message_meta_random_denial_test() {
                          std::placeholders::_1 ),
               true );
     }
-    CHK_Z( launch_servers(pkgs, false) );
+    CHK_Z( ASYNC_AWAIT( launch_servers(pkgs, false) ) );
 
     _msg("organizing raft group\n");
-    CHK_Z( make_group(pkgs) );
+    CHK_Z( ASYNC_AWAIT( make_group(pkgs) ) );
 
     TestSuite::sleep_sec(1, "wait for Raft group ready");
 
@@ -327,18 +328,19 @@ int message_meta_random_denial_test() {
         ptr<buffer> msg = buffer::alloc(sizeof(uint32_t) + msg_str.size());
         buffer_serializer bs(msg);
         bs.put_str(msg_str);
-        s1.raftServer->append_entries_ext( {msg} );
+        std::vector< ptr<buffer> > __ae_logs{msg};
+        ASYNC_AWAIT(s1.raftServer->append_entries_ext(__ae_logs));
     }
 
     TestSuite::sleep_sec(5, "wait for random denial");
 
-    s1.raftServer->shutdown();
-    s2.raftServer->shutdown();
-    s3.raftServer->shutdown();
+    ASYNC_AWAIT(s1.raftServer->shutdown());
+    ASYNC_AWAIT(s2.raftServer->shutdown());
+    ASYNC_AWAIT(s3.raftServer->shutdown());
     TestSuite::sleep_sec(1, "shutting down");
 
     SimpleLogger::shutdown();
-    return 0;
+    ASYNC_RETURN(0);
 }
 
 
@@ -362,7 +364,7 @@ bool test_read_empty_meta( std::atomic<size_t>* count,
     return true;
 }
 
-int empty_meta_test(bool always_invoke_cb) {
+AsyncTask<int> empty_meta_test(bool always_invoke_cb) {
     reset_log_files();
 
     std::string s1_addr = "127.0.0.1:20010";
@@ -398,10 +400,10 @@ int empty_meta_test(bool always_invoke_cb) {
                          std::placeholders::_1 ),
               always_invoke_cb );
     }
-    CHK_Z( launch_servers(pkgs, false) );
+    CHK_Z( ASYNC_AWAIT( launch_servers(pkgs, false) ) );
 
     _msg("organizing raft group\n");
-    CHK_Z( make_group(pkgs) );
+    CHK_Z( ASYNC_AWAIT( make_group(pkgs) ) );
 
     CHK_TRUE( s1.raftServer->is_leader() );
     CHK_EQ(1, s1.raftServer->get_leader());
@@ -415,7 +417,8 @@ int empty_meta_test(bool always_invoke_cb) {
         ptr<buffer> msg = buffer::alloc(sizeof(uint32_t) + msg_str.size());
         buffer_serializer bs(msg);
         bs.put_str(msg_str);
-        s1.raftServer->append_entries_ext( {msg} );
+        std::vector< ptr<buffer> > __ae_logs{msg};
+        ASYNC_AWAIT(s1.raftServer->append_entries_ext(__ae_logs));
     }
 
     TestSuite::sleep_sec(1, "wait for replication");
@@ -436,16 +439,16 @@ int empty_meta_test(bool always_invoke_cb) {
     _msg( "read resp callback %zu, write resp callback %zu\n",
           read_resp_cb_count.load(), write_resp_cb_count.load() );
 
-    s1.raftServer->shutdown();
-    s2.raftServer->shutdown();
-    s3.raftServer->shutdown();
+    ASYNC_AWAIT(s1.raftServer->shutdown());
+    ASYNC_AWAIT(s2.raftServer->shutdown());
+    ASYNC_AWAIT(s3.raftServer->shutdown());
     TestSuite::sleep_sec(1, "shutting down");
 
     SimpleLogger::shutdown();
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int response_hint_test(bool with_meta) {
+AsyncTask<int> response_hint_test(bool with_meta) {
     reset_log_files();
 
     std::string s1_addr = "localhost:20010";
@@ -483,7 +486,7 @@ int response_hint_test(bool with_meta) {
                   true );
         }
     }
-    CHK_Z( launch_servers(pkgs, false) );
+    CHK_Z( ASYNC_AWAIT( launch_servers(pkgs, false) ) );
 
     _msg("enable batch size hint with positive value\n");
     for (RaftAsioPkg* ee: pkgs) {
@@ -491,7 +494,7 @@ int response_hint_test(bool with_meta) {
     }
 
     _msg("organizing raft group\n");
-    CHK_Z( make_group(pkgs) );
+    CHK_Z( ASYNC_AWAIT( make_group(pkgs) ) );
 
     CHK_TRUE( s1.raftServer->is_leader() );
     CHK_EQ(1, s1.raftServer->get_leader());
@@ -505,7 +508,8 @@ int response_hint_test(bool with_meta) {
         ptr<buffer> msg = buffer::alloc(sizeof(uint32_t) + msg_str.size());
         buffer_serializer bs(msg);
         bs.put_str(msg_str);
-        s1.raftServer->append_entries_ext( {msg} );
+        std::vector< ptr<buffer> > __ae_logs{msg};
+        ASYNC_AWAIT(s1.raftServer->append_entries_ext(__ae_logs));
     }
     TestSuite::sleep_sec(1, "wait for replication");
 
@@ -523,7 +527,8 @@ int response_hint_test(bool with_meta) {
         ptr<buffer> msg = buffer::alloc(sizeof(uint32_t) + msg_str.size());
         buffer_serializer bs(msg);
         bs.put_str(msg_str);
-        s1.raftServer->append_entries_ext( {msg} );
+        std::vector< ptr<buffer> > __ae_logs{msg};
+        ASYNC_AWAIT(s1.raftServer->append_entries_ext(__ae_logs));
     }
     TestSuite::sleep_sec(1, "wait for replication");
 
@@ -542,14 +547,15 @@ int response_hint_test(bool with_meta) {
     // raft server can not commit. Set timeout to a small value.
     raft_params params = s1.raftServer->get_current_params();
     params.with_client_req_timeout(1000);
-    s1.raftServer->update_params(params);
+    ASYNC_AWAIT(s1.raftServer->update_params(params));
 
     for (size_t ii=0; ii<3; ++ii) {
         std::string msg_str = "3rd_" + std::to_string(ii);
         ptr<buffer> msg = buffer::alloc(sizeof(uint32_t) + msg_str.size());
         buffer_serializer bs(msg);
         bs.put_str(msg_str);
-        s1.raftServer->append_entries_ext( {msg} );
+        std::vector< ptr<buffer> > __ae_logs{msg};
+        ASYNC_AWAIT(s1.raftServer->append_entries_ext(__ae_logs));
     }
     TestSuite::sleep_sec(1, "wait for replication but actually no replication happen");
 
@@ -569,13 +575,13 @@ int response_hint_test(bool with_meta) {
               read_resp_cb_count.load(), write_resp_cb_count.load() );
     }
 
-    s1.raftServer->shutdown();
-    s2.raftServer->shutdown();
-    s3.raftServer->shutdown();
+    ASYNC_AWAIT(s1.raftServer->shutdown());
+    ASYNC_AWAIT(s2.raftServer->shutdown());
+    ASYNC_AWAIT(s3.raftServer->shutdown());
     TestSuite::sleep_sec(1, "shutting down");
 
     SimpleLogger::shutdown();
-    return 0;
+    ASYNC_RETURN(0);
 }
 
 }  // namespace req_resp_meta_test;

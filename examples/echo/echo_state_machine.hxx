@@ -34,7 +34,7 @@ public:
 
     ~echo_state_machine() {}
 
-    ptr<buffer> pre_commit(const ulong log_idx, buffer& data) override {
+    AsyncTask<ptr<buffer>> pre_commit(const ulong log_idx, buffer& data) override {
         // Extract string from `data.
         buffer_serializer bs(data);
         std::string str = bs.get_str();
@@ -42,7 +42,7 @@ public:
         // Just print.
         std::cout << "pre_commit " << log_idx << ": "
                   << str << std::endl;
-        return nullptr;
+        ASYNC_RETURN(nullptr);
     }
 
     folly::coro::Task<ptr<buffer>>
@@ -60,12 +60,13 @@ public:
         co_return nullptr;
     }
 
-    void commit_config(const ulong log_idx, ptr<cluster_config>& new_conf) {
+    AsyncTask<void> commit_config(const ulong log_idx, ptr<cluster_config>& new_conf) {
         // Nothing to do with configuration change. Just update committed index.
         last_committed_idx_ = log_idx;
+        ASYNC_RETURN_VOID;
     }
 
-    void rollback(const ulong log_idx, buffer& data) {
+    AsyncTask<void> rollback(const ulong log_idx, buffer& data) {
         // Extract string from `data.
         buffer_serializer bs(data);
         std::string str = bs.get_str();
@@ -73,13 +74,14 @@ public:
         // Just print.
         std::cout << "rollback " << log_idx << ": "
                   << str << std::endl;
+        ASYNC_RETURN_VOID;
     }
 
-    int read_logical_snp_obj(snapshot& s,
-                             void*& user_snp_ctx,
-                             ulong obj_id,
-                             ptr<buffer>& data_out,
-                             bool& is_last_obj)
+    AsyncTask<int> read_logical_snp_obj(snapshot& s,
+                                        void*& user_snp_ctx,
+                                        ulong obj_id,
+                                        ptr<buffer>& data_out,
+                                        bool& is_last_obj)
     {
         // Put dummy data.
         data_out = buffer::alloc( sizeof(int32) );
@@ -87,23 +89,24 @@ public:
         bs.put_i32(0);
 
         is_last_obj = true;
-        return 0;
+        ASYNC_RETURN(0);
     }
 
-    void save_logical_snp_obj(snapshot& s,
-                              ulong& obj_id,
-                              buffer& data,
-                              bool is_first_obj,
-                              bool is_last_obj)
+    AsyncTask<void> save_logical_snp_obj(snapshot& s,
+                                         ulong& obj_id,
+                                         buffer& data,
+                                         bool is_first_obj,
+                                         bool is_last_obj)
     {
         std::cout << "save snapshot " << s.get_last_log_idx()
                   << " term " << s.get_last_log_term()
                   << " object ID " << obj_id << std::endl;
         // Request next object.
         obj_id++;
+        ASYNC_RETURN_VOID;
     }
 
-    bool apply_snapshot(snapshot& s) {
+    AsyncTask<bool> apply_snapshot(snapshot& s) {
         std::cout << "apply snapshot " << s.get_last_log_idx()
                   << " term " << s.get_last_log_term() << std::endl;
         // Clone snapshot from `s`.
@@ -111,7 +114,7 @@ public:
             ptr<buffer> snp_buf = s.serialize();
             last_snapshot_ = snapshot::deserialize(*snp_buf);
         }
-        return true;
+        ASYNC_RETURN(true);
     }
 
     void free_user_snp_ctx(void*& user_snp_ctx) { }

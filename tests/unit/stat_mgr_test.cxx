@@ -28,7 +28,7 @@ using namespace nuraft;
 
 namespace stat_mgr_test {
 
-int stat_mgr_basic_test() {
+AsyncTask<int> stat_mgr_basic_test() {
     stat_elem& counter = *stat_mgr::get_instance()->create_stat
         (stat_elem::COUNTER, "counter");
 
@@ -77,7 +77,7 @@ int stat_mgr_basic_test() {
     }
     CHK_EQ(0, hist_sum);
 
-    return 0;
+    ASYNC_RETURN(0);
 }
 
 }  // namespace stat_mgr_test;

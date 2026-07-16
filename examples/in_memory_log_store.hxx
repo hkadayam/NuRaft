@@ -42,28 +42,28 @@ public:
 
     ulong start_index() const;
 
-    ptr<log_entry> last_entry() const;
+    AsyncTask<ptr<log_entry>> last_entry() const;
 
-    ulong append(ptr<log_entry>& entry);
+    AsyncTask<ulong> append(ptr<log_entry>& entry);
 
-    void write_at(ulong index, ptr<log_entry>& entry);
+    AsyncTask<void> write_at(ulong index, ptr<log_entry>& entry);
 
-    ptr<std::vector<ptr<log_entry>>> log_entries(ulong start, ulong end);
+    AsyncTask<ptr<std::vector<ptr<log_entry>>>> log_entries(ulong start, ulong end);
 
-    ptr<std::vector<ptr<log_entry>>> log_entries_ext(
+    AsyncTask<ptr<std::vector<ptr<log_entry>>>> log_entries_ext(
             ulong start, ulong end, int64 batch_size_hint_in_bytes = 0);
 
-    ptr<log_entry> entry_at(ulong index);
+    AsyncTask<ptr<log_entry>> entry_at(ulong index);
 
-    ulong term_at(ulong index);
+    AsyncTask<ulong> term_at(ulong index);
 
-    ptr<buffer> pack(ulong index, int32 cnt);
+    AsyncTask<ptr<buffer>> pack(ulong index, int32 cnt);
 
-    void apply_pack(ulong index, buffer& pack);
+    AsyncTask<void> apply_pack(ulong index, buffer& pack);
 
-    bool compact(ulong last_log_index);
+    AsyncTask<bool> compact(ulong last_log_index);
 
-    bool flush();
+    AsyncTask<bool> flush();
 
     void close();
 

@@ -55,17 +55,17 @@ public:
     std::stringstream ss;
 };
 
-int logger_basic_test() {
+AsyncTask<int> logger_basic_test() {
 
     ToStringStreamLogger logger;
     nuraft::logger* l_ = &logger;
     p_db("hello %s", "world");
 
     std::cout << logger.to_str();
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int logger_long_line_test() {
+AsyncTask<int> logger_long_line_test() {
 
     for (int i = 1800; i < 4096; ++i) {
         const std::string str(i, 'a');
@@ -91,7 +91,7 @@ int logger_long_line_test() {
         // std::cout << log_str;
     }
 
-    return 0;
+    ASYNC_RETURN(0);
 }
 
 } // namespace logger_test

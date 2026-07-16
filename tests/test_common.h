@@ -42,6 +42,12 @@ limitations under the License.
 #include <stdarg.h>
 #include <string.h>
 
+#include "libnuraft/async_compat.hxx"
+
+#ifdef NURAFT_CORO_MODE
+#include <folly/init/Init.h>
+#endif
+
 #if defined(__linux__) || defined(__APPLE__)
     #include <sys/stat.h>
     #include <sys/types.h>
@@ -118,6 +124,42 @@ limitations under the License.
     << "          at: " << _CLM_GREEN << __FILE__ << _CLM_END ":"               \
     << _CLM_B_MAGENTA << __LINE__ << _CLM_END << "\n"                           \
 
+// TestFailure — sentinel exception thrown by CHK_* macros on assertion failure.  doTest catches this at the
+// harness boundary and reports the test as failed.  Using throw (instead of `return -1;` / `co_return -1;`)
+// keeps a single CHK_* API that works from ANY caller context — coroutine test bodies, plain int helpers,
+// callback lambdas typed by std::function<void(...)>.  The return type of the enclosing function is irrelevant
+// because control never returns via `return`.  Throw overhead only kicks in on failure — the pass path is free.
+struct TestFailure {};
+
+// run_test_body() — the ONE thread→coroutine bridge in the TestSuite harness.  Test bodies may return either
+// `int` (legacy sync tests / raft_bench) OR `AsyncTask<int>` (coroutine tests introduced by the retrofit).
+// `SYNC_BRIDGE` in async_compat.hxx unconditionally routes to `folly::coro::blockingWait`, which rejects a
+// plain int argument.  Dispatch by type here — pass sync-int returns through unchanged, blockingWait Task
+// returns.  Kept intentionally local to the harness — no CHK_ / test-body code should call blockingWait.
+namespace test_detail {
+    template < typename T > struct is_async_task : std::false_type {};
+#ifdef NURAFT_CORO_MODE
+    template < typename T > struct is_async_task< folly::coro::Task< T > > : std::true_type {};
+#endif
+} // namespace test_detail
+
+template < typename T >
+int run_test_body_impl(T&& result, std::false_type) { return static_cast< int >(result); }
+#ifdef NURAFT_CORO_MODE
+template < typename T >
+int run_test_body_impl(T&& result, std::true_type) {
+    return folly::coro::blockingWait(std::forward< T >(result));
+}
+#endif
+
+template < typename Callable, typename... Args >
+int run_test_body(Callable&& fn, Args&&... args) {
+    using ret_t = decltype(fn(std::forward< Args >(args)...));
+    return run_test_body_impl(
+        fn(std::forward< Args >(args)...),
+        typename test_detail::is_async_task< std::remove_cvref_t< ret_t > >::type{});
+}
+
 // exp_value == value
 #define CHK_EQ(exp_value, value)                                        \
 {                                                                       \
@@ -130,7 +172,7 @@ limitations under the License.
         << "    expected: " _CLM_B_GREEN << _ev << _CLM_END "\n"        \
         << "      actual: " _CLM_B_RED << _v << _CLM_END "\n";          \
         TestSuite::failHandler();                                       \
-        return -1;                                                      \
+        throw TestFailure{};                                                      \
     }                                                                   \
 }
 
@@ -146,7 +188,7 @@ limitations under the License.
         << "    expected: not " _CLM_B_GREEN << _ev << _CLM_END "\n"    \
         << "      actual: " _CLM_B_RED << _v << _CLM_END "\n";          \
         TestSuite::failHandler();                                       \
-        return -1;                                                      \
+        throw TestFailure{};                                                      \
     }                                                                   \
 }
 
@@ -159,7 +201,7 @@ limitations under the License.
         << "    expected: " _CLM_B_GREEN << "true" << _CLM_END "\n"     \
         << "      actual: " _CLM_B_RED << "false" << _CLM_END "\n";     \
         TestSuite::failHandler();                                       \
-        return -1;                                                      \
+        throw TestFailure{};                                                      \
     }
 
 #define CHK_TRUE(value) CHK_OK(value)
@@ -173,7 +215,7 @@ limitations under the License.
         << "    expected: " _CLM_B_GREEN << "false" << _CLM_END "\n"    \
         << "      actual: " _CLM_B_RED << "true" << _CLM_END "\n";      \
         TestSuite::failHandler();                                       \
-        return -1;                                                      \
+        throw TestFailure{};                                                      \
     }
 
 #define CHK_FALSE(value) CHK_NOT(value)
@@ -189,7 +231,7 @@ limitations under the License.
         << "    expected: " _CLM_B_GREEN << "NULL" << _CLM_END "\n";    \
         printf("      actual: " _CLM_B_RED "%p" _CLM_END "\n", _v);     \
         TestSuite::failHandler();                                       \
-        return -1;                                                      \
+        throw TestFailure{};                                                      \
     }                                                                   \
 }
 
@@ -202,7 +244,7 @@ limitations under the License.
         << "    expected: " _CLM_B_GREEN << "non-NULL" << _CLM_END "\n" \
         << "      actual: " _CLM_B_RED << "NULL" << _CLM_END "\n";      \
         TestSuite::failHandler();                                       \
-        return -1;                                                      \
+        throw TestFailure{};                                                      \
     }
 
 // value == 0
@@ -216,7 +258,7 @@ limitations under the License.
         << "    expected: " _CLM_B_GREEN << "0" << _CLM_END "\n"        \
         << "      actual: " _CLM_B_RED << _v << _CLM_END "\n";          \
         TestSuite::failHandler();                                       \
-        return -1;                                                      \
+        throw TestFailure{};                                                      \
     }                                                                   \
 }
 
@@ -237,7 +279,7 @@ limitations under the License.
         << _CLM_B_GREEN #greater _CLM_END ": "                  \
         << _CLM_B_RED << _gt << _CLM_END "\n";                  \
         TestSuite::failHandler();                               \
-        return -1;                                              \
+        throw TestFailure{};                                              \
     }                                                           \
 }
 
@@ -258,7 +300,7 @@ limitations under the License.
         << _CLM_B_GREEN #greater _CLM_END ": "                  \
         << _CLM_B_RED << _gt << _CLM_END "\n";                  \
         TestSuite::failHandler();                               \
-        return -1;                                              \
+        throw TestFailure{};                                              \
     }                                                           \
 }
 
@@ -279,7 +321,7 @@ limitations under the License.
         << _CLM_B_GREEN #smaller _CLM_END ": "                  \
         << _CLM_B_RED << _sm << _CLM_END "\n";                  \
         TestSuite::failHandler();                               \
-        return -1;                                              \
+        throw TestFailure{};                                              \
     }                                                           \
 }
 
@@ -300,15 +342,15 @@ limitations under the License.
         << _CLM_B_GREEN #smaller _CLM_END ": "                  \
         << _CLM_B_RED << _sm << _CLM_END "\n";                  \
         TestSuite::failHandler();                               \
-        return -1;                                              \
+        throw TestFailure{};                                              \
     }                                                           \
 }
 
 
-using test_func = std::function<int()>;
+using test_func = std::function<nuraft::AsyncTask<int>()>;
 
 class TestArgsBase;
-using test_func_args = std::function<int(TestArgsBase*)>;
+using test_func_args = std::function<nuraft::AsyncTask<int>(TestArgsBase*)>;
 
 class TestSuite;
 class TestArgsBase {
@@ -615,6 +657,22 @@ public:
         , givenRange(0)
         , startTimeGlobal(std::chrono::system_clock::now())
     {
+#ifdef NURAFT_CORO_MODE
+        // folly must be initialised before ANY folly Singleton is touched — Timekeeper (via
+        // Baton::wait_for in snapshot_io_mgr), RequestContext::StaticContext (thread-local), etc.
+        // Skipping folly::init leaves those singletons in an unregistered state → abort on first use, and
+        // registers no atexit hook to destroy them → threads exit into a poisoned callback → SIGSEGV during
+        // teardown.  folly::init also parses gflags; disable that via InitOptions so the tests' own flags
+        // (e.g. `-f "test name"`) don't get rejected.  Idempotent under call_once.
+        static std::once_flag folly_init_once;
+        std::call_once(folly_init_once, [&]() {
+            static int folly_argc = argc;
+            static char** folly_argv = argv;
+            folly::InitOptions opts;
+            opts.useGFlags(false);
+            folly::init(&folly_argc, &folly_argv, opts);
+        });
+#endif
         for (int ii=1; ii<argc; ++ii) {
             // Filter.
             if ( ii < argc-1 &&
@@ -883,6 +941,25 @@ public:
     static void sleep_sec(size_t sec, const std::string& msg = std::string()) {
         if (!msg.empty()) TestSuite::_msg("%s (%zu s)\n", msg.c_str(), sec);
         std::this_thread::sleep_for(std::chrono::seconds(sec));
+    }
+
+    // Coroutine-aware sleep — in async mode suspends the coroutine (frees the executor for other work); in
+    // sync mode blocks the calling thread.  Use inside coroutine test bodies where the sync sleep_* would
+    // otherwise park the executor and starve peers.
+    static nuraft::AsyncTask< void > async_sleep_us(size_t us, const std::string& msg = std::string()) {
+        if (!msg.empty()) TestSuite::_msg("%s (%zu us)\n", msg.c_str(), us);
+        ASYNC_AWAIT(nuraft::co_sleep_for(std::chrono::microseconds(us)));
+        ASYNC_RETURN_VOID;
+    }
+    static nuraft::AsyncTask< void > async_sleep_ms(size_t ms, const std::string& msg = std::string()) {
+        if (!msg.empty()) TestSuite::_msg("%s (%zu ms)\n", msg.c_str(), ms);
+        ASYNC_AWAIT(nuraft::co_sleep_for(std::chrono::milliseconds(ms)));
+        ASYNC_RETURN_VOID;
+    }
+    static nuraft::AsyncTask< void > async_sleep_sec(size_t sec, const std::string& msg = std::string()) {
+        if (!msg.empty()) TestSuite::_msg("%s (%zu s)\n", msg.c_str(), sec);
+        ASYNC_AWAIT(nuraft::co_sleep_for(std::chrono::seconds(sec)));
+        ASYNC_RETURN_VOID;
     }
     static std::string lzStr(size_t digit, uint64_t num) {
         std::stringstream ss;
@@ -1212,7 +1289,9 @@ public:
         TestSuite::getResMsg() = "";
         TestSuite::getInfoMsg() = "";
         TestSuite::getCurTest() = this;
-        int ret = func();
+        int ret = 0;
+        try { ret = run_test_body(func); }
+        catch (const TestFailure&) { ret = -1; }
         reportTestResult(test_name, ret);
     }
 
@@ -1244,7 +1323,9 @@ public:
             TestSuite::getInfoMsg() = "";
             TestSuite::getCurTest() = this;
 
-            int ret = func(cur_arg);
+            int ret = 0;
+            try { ret = run_test_body(func, cur_arg); }
+            catch (const TestFailure&) { ret = -1; }
             reportTestResult(actual_test_name, ret);
         }
     }
@@ -1262,7 +1343,9 @@ public:
         TestSuite::getResMsg() = "";
         TestSuite::getInfoMsg() = "";
         TestSuite::getCurTest() = this;
-        int ret = func(arg1, args...);
+        int ret = 0;
+        try { ret = run_test_body(func, arg1, args...); }
+        catch (const TestFailure&) { ret = -1; }
         reportTestResult(test_name, ret);
     }
 
@@ -1290,7 +1373,9 @@ private:
         TestSuite::getResMsg() = "";
         TestSuite::getInfoMsg() = "";
         TestSuite::getCurTest() = this;
-        int ret = func(args);
+        int ret = 0;
+        try { ret = run_test_body(func, args); }
+        catch (const TestFailure&) { ret = -1; }
         reportTestResult(test_name, ret);
     }
 

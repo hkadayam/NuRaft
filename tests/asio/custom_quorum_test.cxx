@@ -42,7 +42,7 @@ using namespace raft_functional_common;
 
 namespace custom_quorum_test {
 
-int auto_quorum_size_test() {
+AsyncTask<int> auto_quorum_size_test() {
     reset_log_files();
 
     std::string s1_addr = "tcp://127.0.0.1:20010";
@@ -53,23 +53,23 @@ int auto_quorum_size_test() {
     std::vector<RaftAsioPkg*> pkgs = {&s1, s2.get()};
 
     _msg("launching asio-raft servers\n");
-    CHK_Z( launch_servers(pkgs, false) );
+    CHK_Z( ASYNC_AWAIT( launch_servers(pkgs, false) ) );
 
     _msg("organizing raft group\n");
-    CHK_Z( make_group(pkgs) );
+    CHK_Z( ASYNC_AWAIT( make_group(pkgs) ) );
     TestSuite::sleep_sec(1, "wait for Raft group ready");
 
     // Set custom term counter, and enable auto quorum size mode.
     auto custom_inc_term = [](uint64_t cur_term) -> uint64_t {
         return (cur_term / 10) + 10;
     };
-    s1.raftServer->set_inc_term_func(custom_inc_term);
-    s2->raftServer->set_inc_term_func(custom_inc_term);
+    ASYNC_AWAIT(s1.raftServer->set_inc_term_func(custom_inc_term));
+    ASYNC_AWAIT(s2->raftServer->set_inc_term_func(custom_inc_term));
 
     raft_params params = s1.raftServer->get_current_params();
     params.auto_adjust_quorum_for_small_cluster_ = true;
-    s1.raftServer->update_params(params);
-    s2->raftServer->update_params(params);
+    ASYNC_AWAIT(s1.raftServer->update_params(params));
+    ASYNC_AWAIT(s2->raftServer->update_params(params));
 
     CHK_TRUE( s1.raftServer->is_leader() );
     CHK_EQ(1, s1.raftServer->get_leader());
@@ -81,7 +81,8 @@ int auto_quorum_size_test() {
         ptr<buffer> msg = buffer::alloc(sizeof(uint32_t) + msg_str.size());
         buffer_serializer bs(msg);
         bs.put_str(msg_str);
-        s1.raftServer->append_entries_ext( {msg} );
+        std::vector< ptr<buffer> > __ae_logs{msg};
+        ASYNC_AWAIT(s1.raftServer->append_entries_ext(__ae_logs));
     }
     TestSuite::sleep_sec(1, "wait for replication");
     uint64_t committed_idx = s1.raftServer->get_committed_log_idx();
@@ -90,7 +91,7 @@ int auto_quorum_size_test() {
     CHK_OK( s2->getTestSm()->isSame( *s1.getTestSm() ) );
 
     // Shutdown S2.
-    s2->raftServer->shutdown();
+    ASYNC_AWAIT(s2->raftServer->shutdown());
     s2.reset();
 
     TestSuite::sleep_ms( RaftAsioPkg::HEARTBEAT_MS * 30,
@@ -102,7 +103,8 @@ int auto_quorum_size_test() {
         ptr<buffer> msg = buffer::alloc(sizeof(uint32_t) + msg_str.size());
         buffer_serializer bs(msg);
         bs.put_str(msg_str);
-        s1.raftServer->append_entries_ext( {msg} );
+        std::vector< ptr<buffer> > __ae_logs{msg};
+        ASYNC_AWAIT(s1.raftServer->append_entries_ext(__ae_logs));
     }
 
     // Replication should succeed: committed index should be moved forward.
@@ -113,7 +115,7 @@ int auto_quorum_size_test() {
     // Restart S2.
     _msg("launching S2 again\n");
     RaftAsioPkg s2_new(2, s2_addr);
-    CHK_Z( launch_servers({&s2_new}, false) );
+    CHK_Z( ASYNC_AWAIT( launch_servers({&s2_new}, false) ) );
     TestSuite::sleep_sec(1, "wait for S2 ready");
     CHK_EQ( committed_idx + 1,
             s2_new.raftServer->get_committed_log_idx() );
@@ -124,7 +126,8 @@ int auto_quorum_size_test() {
         ptr<buffer> msg = buffer::alloc(sizeof(uint32_t) + msg_str.size());
         buffer_serializer bs(msg);
         bs.put_str(msg_str);
-        s1.raftServer->append_entries_ext( {msg} );
+        std::vector< ptr<buffer> > __ae_logs{msg};
+        ASYNC_AWAIT(s1.raftServer->append_entries_ext(__ae_logs));
     }
 
     // Both of them should have the same commit number.
@@ -134,15 +137,15 @@ int auto_quorum_size_test() {
     CHK_EQ( committed_idx + 2,
             s2_new.raftServer->get_committed_log_idx() );
 
-    s1.raftServer->shutdown();
-    s2_new.raftServer->shutdown();
+    ASYNC_AWAIT(s1.raftServer->shutdown());
+    ASYNC_AWAIT(s2_new.raftServer->shutdown());
     TestSuite::sleep_sec(1, "shutting down");
 
     SimpleLogger::shutdown();
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int auto_quorum_size_election_test() {
+AsyncTask<int> auto_quorum_size_election_test() {
     reset_log_files();
 
     std::string s1_addr = "tcp://127.0.0.1:20010";
@@ -153,23 +156,23 @@ int auto_quorum_size_election_test() {
     std::vector<RaftAsioPkg*> pkgs = {s1.get(), s2.get()};
 
     _msg("launching asio-raft servers\n");
-    CHK_Z( launch_servers(pkgs, false) );
+    CHK_Z( ASYNC_AWAIT( launch_servers(pkgs, false) ) );
 
     _msg("organizing raft group\n");
-    CHK_Z( make_group(pkgs) );
+    CHK_Z( ASYNC_AWAIT( make_group(pkgs) ) );
     TestSuite::sleep_sec(1, "wait for Raft group ready");
 
     // Set custom term counter, and enable auto quorum size mode.
     auto custom_inc_term = [](uint64_t cur_term) -> uint64_t {
         return (cur_term / 10) + 10;
     };
-    s1->raftServer->set_inc_term_func(custom_inc_term);
-    s2->raftServer->set_inc_term_func(custom_inc_term);
+    ASYNC_AWAIT(s1->raftServer->set_inc_term_func(custom_inc_term));
+    ASYNC_AWAIT(s2->raftServer->set_inc_term_func(custom_inc_term));
 
     raft_params params = s1->raftServer->get_current_params();
     params.auto_adjust_quorum_for_small_cluster_ = true;
-    s1->raftServer->update_params(params);
-    s2->raftServer->update_params(params);
+    ASYNC_AWAIT(s1->raftServer->update_params(params));
+    ASYNC_AWAIT(s2->raftServer->update_params(params));
 
     CHK_TRUE( s1->raftServer->is_leader() );
     CHK_EQ(1, s1->raftServer->get_leader());
@@ -181,7 +184,8 @@ int auto_quorum_size_election_test() {
         ptr<buffer> msg = buffer::alloc(sizeof(uint32_t) + msg_str.size());
         buffer_serializer bs(msg);
         bs.put_str(msg_str);
-        s1->raftServer->append_entries_ext( {msg} );
+        std::vector< ptr<buffer> > __ae_logs{msg};
+        ASYNC_AWAIT(s1->raftServer->append_entries_ext(__ae_logs));
     }
     TestSuite::sleep_sec(1, "wait for replication");
 
@@ -189,7 +193,7 @@ int auto_quorum_size_election_test() {
     CHK_OK( s2->getTestSm()->isSame( *s1->getTestSm() ) );
 
     // Shutdown S1.
-    s1->raftServer->shutdown();
+    ASYNC_AWAIT(s1->raftServer->shutdown());
     s1.reset();
 
     // Wait for adjust quorum and self election.
@@ -207,7 +211,8 @@ int auto_quorum_size_election_test() {
         ptr<buffer> msg = buffer::alloc(sizeof(uint32_t) + msg_str.size());
         buffer_serializer bs(msg);
         bs.put_str(msg_str);
-        s2->raftServer->append_entries_ext( {msg} );
+        std::vector< ptr<buffer> > __ae_logs{msg};
+        ASYNC_AWAIT(s2->raftServer->append_entries_ext(__ae_logs));
     }
 
     // Replication should succeed: committed index should be moved forward.
@@ -218,7 +223,7 @@ int auto_quorum_size_election_test() {
     // Restart S1.
     _msg("launching S1 again\n");
     RaftAsioPkg s1_new(1, s1_addr);
-    CHK_Z( launch_servers({&s1_new}, false) );
+    CHK_Z( ASYNC_AWAIT( launch_servers({&s1_new}, false) ) );
     TestSuite::sleep_sec(1, "wait for S2 ready");
     CHK_EQ( committed_idx + 1,
             s1_new.raftServer->get_committed_log_idx() );
@@ -234,7 +239,8 @@ int auto_quorum_size_election_test() {
         ptr<buffer> msg = buffer::alloc(sizeof(uint32_t) + msg_str.size());
         buffer_serializer bs(msg);
         bs.put_str(msg_str);
-        s2->raftServer->append_entries_ext( {msg} );
+        std::vector< ptr<buffer> > __ae_logs{msg};
+        ASYNC_AWAIT(s2->raftServer->append_entries_ext(__ae_logs));
     }
 
     // Both of them should have the same commit number.
@@ -244,15 +250,15 @@ int auto_quorum_size_election_test() {
     CHK_EQ( committed_idx + 2,
             s2->raftServer->get_committed_log_idx() );
 
-    s2->raftServer->shutdown();
-    s1_new.raftServer->shutdown();
+    ASYNC_AWAIT(s2->raftServer->shutdown());
+    ASYNC_AWAIT(s1_new.raftServer->shutdown());
     TestSuite::sleep_sec(1, "shutting down");
 
     SimpleLogger::shutdown();
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int full_consensus_test() {
+AsyncTask<int> full_consensus_test() {
     reset_log_files();
 
     std::string s1_addr = "tcp://127.0.0.1:20010";
@@ -265,10 +271,10 @@ int full_consensus_test() {
     std::vector<RaftAsioPkg*> pkgs = {&s1, &s2, &s3};
 
     _msg("launching asio-raft servers\n");
-    CHK_Z( launch_servers(pkgs, false) );
+    CHK_Z( ASYNC_AWAIT( launch_servers(pkgs, false) ) );
 
     _msg("organizing raft group\n");
-    CHK_Z( make_group(pkgs) );
+    CHK_Z( ASYNC_AWAIT( make_group(pkgs) ) );
 
     // Set async & full consensus mode.
     for (auto& entry: pkgs) {
@@ -276,12 +282,12 @@ int full_consensus_test() {
         raft_params param = pp->raftServer->get_current_params();
         param.return_method_ = raft_params::async_handler;
         param.use_full_consensus_among_healthy_members_ = true;
-        pp->raftServer->update_params(param);
+        ASYNC_AWAIT(pp->raftServer->update_params(param));
     }
 
     // Stop S3.
-    s3.raftServer->shutdown();
-    s3.stopAsio();
+    ASYNC_AWAIT(s3.raftServer->shutdown());
+    ASYNC_AWAIT(s3.stopAsio());
     TestSuite::sleep_ms(RaftAsioPkg::HEARTBEAT_MS * 1, "stop S3");
 
     // Remember the commit index.
@@ -292,15 +298,16 @@ int full_consensus_test() {
     std::list< ptr< cmd_result< ptr<buffer> > > > handlers;
     std::list<ulong> idx_list;
     std::mutex idx_list_lock;
-    auto do_async_append = [&]() {
+    auto do_async_append = [&]() -> AsyncTask<void> {
         handlers.clear();
         idx_list.clear();
         for (size_t ii=0; ii<NUM; ++ii) {
             std::string test_msg = "test" + std::to_string(ii);
             ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
             msg->put(test_msg);
+            std::vector< ptr<buffer> > __ae_logs{msg};
             ptr< cmd_result< ptr<buffer> > > ret =
-                s1.raftServer->append_entries_ext( {msg} );
+                ASYNC_AWAIT(s1.raftServer->append_entries_ext(__ae_logs));
 
             cmd_result< ptr<buffer> >::handler_type my_handler =
                 std::bind( async_handler,
@@ -313,7 +320,7 @@ int full_consensus_test() {
             handlers.push_back(ret);
         }
     };
-    do_async_append();
+    ASYNC_AWAIT(do_async_append());
 
     TestSuite::sleep_ms(RaftAsioPkg::HEARTBEAT_MS * 1, "wait for replication");
 
@@ -326,21 +333,21 @@ int full_consensus_test() {
     CHK_GT(new_commit_idx, commit_idx);
 
     // More replication.
-    do_async_append();
+    ASYNC_AWAIT(do_async_append());
     TestSuite::sleep_ms(RaftAsioPkg::HEARTBEAT_MS * 1, "wait for replication");
     // They should be committed immediately.
     CHK_GT(s1.raftServer->get_committed_log_idx(), new_commit_idx);
 
-    s1.raftServer->shutdown();
-    s2.raftServer->shutdown();
-    s3.raftServer->shutdown();
+    ASYNC_AWAIT(s1.raftServer->shutdown());
+    ASYNC_AWAIT(s2.raftServer->shutdown());
+    ASYNC_AWAIT(s3.raftServer->shutdown());
     TestSuite::sleep_sec(1, "shutting down");
 
     SimpleLogger::shutdown();
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int self_mark_down_test() {
+AsyncTask<int> self_mark_down_test() {
     reset_log_files();
 
     std::string s1_addr = "tcp://127.0.0.1:20010";
@@ -353,10 +360,10 @@ int self_mark_down_test() {
     std::vector<RaftAsioPkg*> pkgs = {&s1, &s2, &s3};
 
     _msg("launching asio-raft servers\n");
-    CHK_Z( launch_servers(pkgs, false) );
+    CHK_Z( ASYNC_AWAIT( launch_servers(pkgs, false) ) );
 
     _msg("organizing raft group\n");
-    CHK_Z( make_group(pkgs) );
+    CHK_Z( ASYNC_AWAIT( make_group(pkgs) ) );
 
     // Set async & full consensus mode.
     for (auto& entry: pkgs) {
@@ -364,7 +371,7 @@ int self_mark_down_test() {
         raft_params param = pp->raftServer->get_current_params();
         param.return_method_ = raft_params::async_handler;
         param.use_full_consensus_among_healthy_members_ = true;
-        pp->raftServer->update_params(param);
+        ASYNC_AWAIT(pp->raftServer->update_params(param));
     }
 
     // S3: self mark down.
@@ -374,8 +381,8 @@ int self_mark_down_test() {
     TestSuite::sleep_ms(RaftAsioPkg::HEARTBEAT_MS * 2, "wait for self mark down");
 
     // Stop S3.
-    s3.raftServer->shutdown();
-    s3.stopAsio();
+    ASYNC_AWAIT(s3.raftServer->shutdown());
+    ASYNC_AWAIT(s3.stopAsio());
     TestSuite::sleep_ms(RaftAsioPkg::HEARTBEAT_MS * 1, "stop S3");
 
     // Remember the commit index.
@@ -386,15 +393,16 @@ int self_mark_down_test() {
     std::list< ptr< cmd_result< ptr<buffer> > > > handlers;
     std::list<ulong> idx_list;
     std::mutex idx_list_lock;
-    auto do_async_append = [&]() {
+    auto do_async_append = [&]() -> AsyncTask<void> {
         handlers.clear();
         idx_list.clear();
         for (size_t ii=0; ii<NUM; ++ii) {
             std::string test_msg = "test" + std::to_string(ii);
             ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
             msg->put(test_msg);
+            std::vector< ptr<buffer> > __ae_logs{msg};
             ptr< cmd_result< ptr<buffer> > > ret =
-                s1.raftServer->append_entries_ext( {msg} );
+                ASYNC_AWAIT(s1.raftServer->append_entries_ext(__ae_logs));
 
             cmd_result< ptr<buffer> >::handler_type my_handler =
                 std::bind( async_handler,
@@ -407,21 +415,21 @@ int self_mark_down_test() {
             handlers.push_back(ret);
         }
     };
-    do_async_append();
+    ASYNC_AWAIT(do_async_append());
     TestSuite::sleep_ms(RaftAsioPkg::HEARTBEAT_MS * 1, "wait for replication");
     // They should be committed immediately.
     CHK_GT(s1.raftServer->get_committed_log_idx(), commit_idx);
 
-    s1.raftServer->shutdown();
-    s2.raftServer->shutdown();
-    s3.raftServer->shutdown();
+    ASYNC_AWAIT(s1.raftServer->shutdown());
+    ASYNC_AWAIT(s2.raftServer->shutdown());
+    ASYNC_AWAIT(s3.raftServer->shutdown());
     TestSuite::sleep_sec(1, "shutting down");
 
     SimpleLogger::shutdown();
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int stop_term_incr_restart_test() {
+AsyncTask<int> stop_term_incr_restart_test() {
     reset_log_files();
 
     std::string s1_addr = "tcp://127.0.0.1:20010";
@@ -450,8 +458,10 @@ int stop_term_incr_restart_test() {
         first_msg_rcvd = true;
         if (type == cb_func::ReceivedAppendEntriesReq) {
             TestSuite::_msgt("first message received\n");
+#ifndef NURAFT_CORO_MODE
             part_of_full_consensus_test =
                 s3.raftServer->is_part_of_full_consensus();
+#endif
             chk_first_msg = false;
             first_msg_rcvd = true;
             first_msg_ea.invoke();
@@ -460,10 +470,10 @@ int stop_term_incr_restart_test() {
     };
 
     _msg("launching asio-raft servers\n");
-    CHK_Z( launch_servers(pkgs, false, false, true, i_opt, 1000) );
+    CHK_Z( ASYNC_AWAIT( launch_servers(pkgs, false, false, true, i_opt, 1000) ) );
 
     _msg("organizing raft group\n");
-    CHK_Z( make_group(pkgs) );
+    CHK_Z( ASYNC_AWAIT( make_group(pkgs) ) );
 
     // Set async & full consensus mode.
     for (auto& entry: pkgs) {
@@ -471,7 +481,7 @@ int stop_term_incr_restart_test() {
         raft_params param = pp->raftServer->get_current_params();
         param.return_method_ = raft_params::async_handler;
         param.use_full_consensus_among_healthy_members_ = true;
-        pp->raftServer->update_params(param);
+        ASYNC_AWAIT(pp->raftServer->update_params(param));
     }
 
     // S3: self mark down.
@@ -481,8 +491,8 @@ int stop_term_incr_restart_test() {
     TestSuite::sleep_ms(RaftAsioPkg::HEARTBEAT_MS * 2, "wait for self mark down");
 
     // Stop S3.
-    s3.raftServer->shutdown();
-    s3.stopAsio();
+    ASYNC_AWAIT(s3.raftServer->shutdown());
+    ASYNC_AWAIT(s3.stopAsio());
     TestSuite::sleep_ms(RaftAsioPkg::HEARTBEAT_MS * 1, "stop S3");
 
     // Remember the commit index.
@@ -493,15 +503,16 @@ int stop_term_incr_restart_test() {
     std::list< ptr< cmd_result< ptr<buffer> > > > handlers;
     std::list<ulong> idx_list;
     std::mutex idx_list_lock;
-    auto do_async_append = [&]() {
+    auto do_async_append = [&]() -> AsyncTask<void> {
         handlers.clear();
         idx_list.clear();
         for (size_t ii=0; ii<NUM; ++ii) {
             std::string test_msg = "test" + std::to_string(ii);
             ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
             msg->put(test_msg);
+            std::vector< ptr<buffer> > __ae_logs{msg};
             ptr< cmd_result< ptr<buffer> > > ret =
-                s1.raftServer->append_entries_ext( {msg} );
+                ASYNC_AWAIT(s1.raftServer->append_entries_ext(__ae_logs));
 
             cmd_result< ptr<buffer> >::handler_type my_handler =
                 std::bind( async_handler,
@@ -514,7 +525,7 @@ int stop_term_incr_restart_test() {
             handlers.push_back(ret);
         }
     };
-    do_async_append();
+    ASYNC_AWAIT(do_async_append());
     TestSuite::sleep_ms(RaftAsioPkg::HEARTBEAT_MS * 1, "wait for replication");
     // They should be committed immediately.
     CHK_GT(s1.raftServer->get_committed_log_idx(), commit_idx);
@@ -537,18 +548,18 @@ int stop_term_incr_restart_test() {
 
     // After some time,  it should be the part of consensus.
     TestSuite::sleep_ms(RaftAsioPkg::HEARTBEAT_MS * 2, "wait for sync-up");
-    CHK_TRUE( s3.raftServer->is_part_of_full_consensus() );
+    CHK_TRUE( ASYNC_AWAIT(s3.raftServer->is_part_of_full_consensus()) );
 
-    s1.raftServer->shutdown();
-    s2.raftServer->shutdown();
-    s3.raftServer->shutdown();
+    ASYNC_AWAIT(s1.raftServer->shutdown());
+    ASYNC_AWAIT(s2.raftServer->shutdown());
+    ASYNC_AWAIT(s3.raftServer->shutdown());
     TestSuite::sleep_sec(1, "shutting down");
 
     SimpleLogger::shutdown();
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int mark_down_by_log_index_test() {
+AsyncTask<int> mark_down_by_log_index_test() {
     reset_log_files();
 
     std::string s1_addr = "tcp://127.0.0.1:20010";
@@ -576,17 +587,17 @@ int mark_down_by_log_index_test() {
 
     _msg("launching asio-raft servers\n");
     // Do not sleep.
-    CHK_Z( launch_servers(pkgs, false, false, true, i_opt, 0) );
+    CHK_Z( ASYNC_AWAIT( launch_servers(pkgs, false, false, true, i_opt, 0) ) );
 
     for (auto& pp: pkgs) {
         // Before initialization, this should return false.
-        CHK_FALSE(pp->raftServer->is_part_of_full_consensus());
+        CHK_FALSE(ASYNC_AWAIT(pp->raftServer->is_part_of_full_consensus()));
     }
 
     TestSuite::sleep_sec(1);
 
     _msg("organizing raft group\n");
-    CHK_Z( make_group(pkgs) );
+    CHK_Z( ASYNC_AWAIT( make_group(pkgs) ) );
 
     // Set async & full consensus mode.
     for (auto& entry: pkgs) {
@@ -596,7 +607,7 @@ int mark_down_by_log_index_test() {
         param.max_append_size_ = 5;
         param.reserved_log_items_ = 100;
         param.use_full_consensus_among_healthy_members_ = true;
-        pp->raftServer->update_params(param);
+        ASYNC_AWAIT(pp->raftServer->update_params(param));
     }
 
     // Append messages asynchronously.
@@ -604,15 +615,16 @@ int mark_down_by_log_index_test() {
     std::list< ptr< cmd_result< ptr<buffer> > > > handlers;
     std::list<ulong> idx_list;
     std::mutex idx_list_lock;
-    auto do_async_append = [&]() {
+    auto do_async_append = [&]() -> AsyncTask<void> {
         handlers.clear();
         idx_list.clear();
         for (size_t ii=0; ii<NUM; ++ii) {
             std::string test_msg = "test" + std::to_string(ii);
             ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
             msg->put(test_msg);
+            std::vector< ptr<buffer> > __ae_logs{msg};
             ptr< cmd_result< ptr<buffer> > > ret =
-                s1.raftServer->append_entries_ext( {msg} );
+                ASYNC_AWAIT(s1.raftServer->append_entries_ext(__ae_logs));
 
             cmd_result< ptr<buffer> >::handler_type my_handler =
                 std::bind( async_handler,
@@ -625,7 +637,7 @@ int mark_down_by_log_index_test() {
             handlers.push_back(ret);
         }
     };
-    do_async_append();
+    ASYNC_AWAIT(do_async_append());
     TestSuite::sleep_ms(RaftAsioPkg::HEARTBEAT_MS * 1, "wait for replication");
 
     // They should be committed immediately.
@@ -641,7 +653,7 @@ int mark_down_by_log_index_test() {
     TestSuite::sleep_ms(RaftAsioPkg::HEARTBEAT_MS * 5, "wait for not responding peer");
 
     // Do another append.
-    do_async_append();
+    ASYNC_AWAIT(do_async_append());
     TestSuite::sleep_ms(RaftAsioPkg::HEARTBEAT_MS * 1, "wait for replication");
 
     // S1 and S2 should have the same commit index, but S3 should not.
@@ -650,7 +662,7 @@ int mark_down_by_log_index_test() {
     CHK_GT(commit_idx, s3.raftServer->get_committed_log_idx());
 
     // S3 should perceive that it is not the part of quorum.
-    CHK_FALSE(s3.raftServer->is_part_of_full_consensus());
+    CHK_FALSE(ASYNC_AWAIT(s3.raftServer->is_part_of_full_consensus()));
 
     // Now let the traffic go through S3.
     _msg("S3 will accept requests again\n");
@@ -661,18 +673,18 @@ int mark_down_by_log_index_test() {
     CHK_EQ(commit_idx, s3.raftServer->get_committed_log_idx());
 
     // S3 should perceive that it is now part of the quorum.
-    CHK_TRUE(s3.raftServer->is_part_of_full_consensus());
+    CHK_TRUE(ASYNC_AWAIT(s3.raftServer->is_part_of_full_consensus()));
 
-    s1.raftServer->shutdown();
-    s2.raftServer->shutdown();
-    s3.raftServer->shutdown();
+    ASYNC_AWAIT(s1.raftServer->shutdown());
+    ASYNC_AWAIT(s2.raftServer->shutdown());
+    ASYNC_AWAIT(s3.raftServer->shutdown());
     TestSuite::sleep_sec(1, "shutting down");
 
     SimpleLogger::shutdown();
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int mark_down_after_leader_election_test() {
+AsyncTask<int> mark_down_after_leader_election_test() {
     reset_log_files();
 
     std::string s1_addr = "tcp://127.0.0.1:20010";
@@ -733,17 +745,17 @@ int mark_down_after_leader_election_test() {
 
     _msg("launching asio-raft servers\n");
     // Do not sleep.
-    CHK_Z( launch_servers(pkgs, false, false, true, i_opt, 0) );
+    CHK_Z( ASYNC_AWAIT( launch_servers(pkgs, false, false, true, i_opt, 0) ) );
 
     for (auto& pp: pkgs) {
         // Before initialization, this should return false.
-        CHK_FALSE(pp->raftServer->is_part_of_full_consensus());
+        CHK_FALSE(ASYNC_AWAIT(pp->raftServer->is_part_of_full_consensus()));
     }
 
     TestSuite::sleep_sec(1);
 
     _msg("organizing raft group\n");
-    CHK_Z( make_group(pkgs) );
+    CHK_Z( ASYNC_AWAIT( make_group(pkgs) ) );
 
     // Set async & full consensus mode.
     for (auto& entry: pkgs) {
@@ -753,7 +765,7 @@ int mark_down_after_leader_election_test() {
         param.max_append_size_ = 5;
         param.reserved_log_items_ = 100;
         param.use_full_consensus_among_healthy_members_ = true;
-        pp->raftServer->update_params(param);
+        ASYNC_AWAIT(pp->raftServer->update_params(param));
     }
 
     // Append messages asynchronously.
@@ -761,15 +773,16 @@ int mark_down_after_leader_election_test() {
     std::list< ptr< cmd_result< ptr<buffer> > > > handlers;
     std::list<ulong> idx_list;
     std::mutex idx_list_lock;
-    auto do_async_append = [&](RaftAsioPkg& ss, size_t num) {
+    auto do_async_append = [&](RaftAsioPkg& ss, size_t num) -> AsyncTask<void> {
         handlers.clear();
         idx_list.clear();
         for (size_t ii = 0; ii < num; ++ii) {
             std::string test_msg = "test" + std::to_string(ii);
             ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
             msg->put(test_msg);
+            std::vector< ptr<buffer> > __ae_logs{msg};
             ptr< cmd_result< ptr<buffer> > > ret =
-                ss.raftServer->append_entries_ext( {msg} );
+                ASYNC_AWAIT(ss.raftServer->append_entries_ext(__ae_logs));
 
             cmd_result< ptr<buffer> >::handler_type my_handler =
                 std::bind( async_handler,
@@ -782,7 +795,7 @@ int mark_down_after_leader_election_test() {
             handlers.push_back(ret);
         }
     };
-    do_async_append(s1, NUM);
+    ASYNC_AWAIT(do_async_append(s1, NUM));
     TestSuite::sleep_ms(RaftAsioPkg::HEARTBEAT_MS * 1, "wait for replication");
 
     // They should be committed immediately.
@@ -800,7 +813,7 @@ int mark_down_after_leader_election_test() {
 
     // Right after the leader election, S1 should recognize that it is not part of
     // the full consensus.
-    CHK_FALSE(s1.raftServer->is_part_of_full_consensus());
+    CHK_FALSE(ASYNC_AWAIT(s1.raftServer->is_part_of_full_consensus()));
 
     // S2 and S3 should recognize themselves as part of the full consensus.
     RaftAsioPkg* new_leader = nullptr;
@@ -810,14 +823,14 @@ int mark_down_after_leader_election_test() {
             // Leader: a majority is reachable, so it should be part of consensus
             //         (i.e., guaranteed that the state machine has the latest data),
             //         although it cannot accept further writes until S1 is marked down.
-            CHK_TRUE(ss->raftServer->is_part_of_full_consensus());
+            CHK_TRUE(ASYNC_AWAIT(ss->raftServer->is_part_of_full_consensus()));
             TestSuite::_msg("leader: %d\n", ss->raftServer->get_id());
             new_leader = ss;
         } else {
             // Follower: since election timer's lower bound is greater than
             //           full consensus expiry for follower, it should recognize
             //           itself as not part of the full consensus.
-            CHK_FALSE(ss->raftServer->is_part_of_full_consensus());
+            CHK_FALSE(ASYNC_AWAIT(ss->raftServer->is_part_of_full_consensus()));
             TestSuite::_msg("follower: %d\n", ss->raftServer->get_id());
             follower = ss;
         }
@@ -826,7 +839,7 @@ int mark_down_after_leader_election_test() {
     commit_idx = new_leader->raftServer->get_committed_log_idx();
 
     // Append more messages.
-    do_async_append(*new_leader, 1);
+    ASYNC_AWAIT(do_async_append(*new_leader, 1));
     TestSuite::sleep_ms(RaftAsioPkg::HEARTBEAT_MS * 1, "wait for replication");
 
     // They can't be committed due to S1.
@@ -840,16 +853,16 @@ int mark_down_after_leader_election_test() {
     CHK_SM(commit_idx, new_leader->raftServer->get_committed_log_idx());
     CHK_SM(commit_idx, follower->raftServer->get_committed_log_idx());
 
-    s1.raftServer->shutdown();
-    s2.raftServer->shutdown();
-    s3.raftServer->shutdown();
+    ASYNC_AWAIT(s1.raftServer->shutdown());
+    ASYNC_AWAIT(s2.raftServer->shutdown());
+    ASYNC_AWAIT(s3.raftServer->shutdown());
     TestSuite::sleep_sec(1, "shutting down");
 
     SimpleLogger::shutdown();
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int mark_down_without_advancing_heartbeats(bool streaming_mode) {
+AsyncTask<int> mark_down_without_advancing_heartbeats(bool streaming_mode) {
     reset_log_files();
 
     std::string s1_addr = "tcp://127.0.0.1:20010";
@@ -887,18 +900,18 @@ int mark_down_without_advancing_heartbeats(bool streaming_mode) {
 
     _msg("launching asio-raft servers\n");
     // Do not sleep.
-    CHK_Z( launch_servers(pkgs, false, false, true, i_opt, 0,
-                          (streaming_mode ? 10 : 0) ) );
+    CHK_Z( ASYNC_AWAIT( launch_servers(pkgs, false, false, true, i_opt, 0,
+                          (streaming_mode ? 10 : 0) ) ) );
 
     for (auto& pp: pkgs) {
         // Before initialization, this should return false.
-        CHK_FALSE(pp->raftServer->is_part_of_full_consensus());
+        CHK_FALSE(ASYNC_AWAIT(pp->raftServer->is_part_of_full_consensus()));
     }
 
     TestSuite::sleep_sec(1);
 
     _msg("organizing raft group\n");
-    CHK_Z( make_group(pkgs) );
+    CHK_Z( ASYNC_AWAIT( make_group(pkgs) ) );
 
     // Set async & full consensus mode.
     for (auto& entry: pkgs) {
@@ -908,7 +921,7 @@ int mark_down_without_advancing_heartbeats(bool streaming_mode) {
         param.max_append_size_ = 5;
         param.reserved_log_items_ = 100;
         param.use_full_consensus_among_healthy_members_ = true;
-        pp->raftServer->update_params(param);
+        ASYNC_AWAIT(pp->raftServer->update_params(param));
     }
 
     // Append messages asynchronously.
@@ -916,15 +929,16 @@ int mark_down_without_advancing_heartbeats(bool streaming_mode) {
     std::list< ptr< cmd_result< ptr<buffer> > > > handlers;
     std::list<ulong> idx_list;
     std::mutex idx_list_lock;
-    auto do_async_append = [&](RaftAsioPkg& ss, size_t num) {
+    auto do_async_append = [&](RaftAsioPkg& ss, size_t num) -> AsyncTask<void> {
         handlers.clear();
         idx_list.clear();
         for (size_t ii = 0; ii < num; ++ii) {
             std::string test_msg = "test" + std::to_string(ii);
             ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
             msg->put(test_msg);
+            std::vector< ptr<buffer> > __ae_logs{msg};
             ptr< cmd_result< ptr<buffer> > > ret =
-                ss.raftServer->append_entries_ext( {msg} );
+                ASYNC_AWAIT(ss.raftServer->append_entries_ext(__ae_logs));
 
             cmd_result< ptr<buffer> >::handler_type my_handler =
                 std::bind( async_handler,
@@ -937,7 +951,7 @@ int mark_down_without_advancing_heartbeats(bool streaming_mode) {
             handlers.push_back(ret);
         }
     };
-    do_async_append(s1, NUM);
+    ASYNC_AWAIT(do_async_append(s1, NUM));
     TestSuite::sleep_ms(RaftAsioPkg::HEARTBEAT_MS * 1, "wait for replication");
 
     // They should be committed immediately.
@@ -950,29 +964,29 @@ int mark_down_without_advancing_heartbeats(bool streaming_mode) {
     test_phase = 1;
 
     // Append more messages.
-    do_async_append(s1, NUM);
+    ASYNC_AWAIT(do_async_append(s1, NUM));
 
     // Send enough number of heartbeats.
     TestSuite::sleep_ms(RaftAsioPkg::HEARTBEAT_MS * 5, "wait for replication");
 
     // S3 should perceive that it is not part of the full consensus,
     // even with live heartbeats.
-    CHK_FALSE(s3.raftServer->is_part_of_full_consensus());
+    CHK_FALSE(ASYNC_AWAIT(s3.raftServer->is_part_of_full_consensus()));
 
     // S3 should be excluded, thus S1 and S2's commit index should be advanced.
     CHK_GT(s1.raftServer->get_committed_log_idx(), commit_idx);
     CHK_GT(s2.raftServer->get_committed_log_idx(), commit_idx);
 
-    s1.raftServer->shutdown();
-    s2.raftServer->shutdown();
-    s3.raftServer->shutdown();
+    ASYNC_AWAIT(s1.raftServer->shutdown());
+    ASYNC_AWAIT(s2.raftServer->shutdown());
+    ASYNC_AWAIT(s3.raftServer->shutdown());
     TestSuite::sleep_sec(1, "shutting down");
 
     SimpleLogger::shutdown();
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int slow_heartbeats(bool streaming_mode) {
+AsyncTask<int> slow_heartbeats(bool streaming_mode) {
     reset_log_files();
 
     std::string s1_addr = "tcp://127.0.0.1:20010";
@@ -1011,7 +1025,9 @@ int slow_heartbeats(bool streaming_mode) {
                 param && param->myId == 3) {
                 // After handling append_entries, S3 shouldn't be part of
                 // the full consensus, and S3 should perceive that.
+#ifndef NURAFT_CORO_MODE
                 s3_chk = s3.raftServer->is_part_of_full_consensus();
+#endif
                 test_phase = 3;
                 return cb_func::ReturnCode::Ok;
             }
@@ -1025,18 +1041,18 @@ int slow_heartbeats(bool streaming_mode) {
 
     _msg("launching asio-raft servers\n");
     // Do not sleep.
-    CHK_Z( launch_servers(pkgs, false, false, true, i_opt, 0,
-                          (streaming_mode ? 10 : 0) ) );
+    CHK_Z( ASYNC_AWAIT( launch_servers(pkgs, false, false, true, i_opt, 0,
+                          (streaming_mode ? 10 : 0) ) ) );
 
     for (auto& pp: pkgs) {
         // Before initialization, this should return false.
-        CHK_FALSE(pp->raftServer->is_part_of_full_consensus());
+        CHK_FALSE(ASYNC_AWAIT(pp->raftServer->is_part_of_full_consensus()));
     }
 
     TestSuite::sleep_sec(1);
 
     _msg("organizing raft group\n");
-    CHK_Z( make_group(pkgs) );
+    CHK_Z( ASYNC_AWAIT( make_group(pkgs) ) );
 
     // Set async & full consensus mode.
     for (auto& entry: pkgs) {
@@ -1046,7 +1062,7 @@ int slow_heartbeats(bool streaming_mode) {
         param.max_append_size_ = 5;
         param.reserved_log_items_ = 100;
         param.use_full_consensus_among_healthy_members_ = true;
-        pp->raftServer->update_params(param);
+        ASYNC_AWAIT(pp->raftServer->update_params(param));
     }
 
     // Append messages asynchronously.
@@ -1054,15 +1070,16 @@ int slow_heartbeats(bool streaming_mode) {
     std::list< ptr< cmd_result< ptr<buffer> > > > handlers;
     std::list<ulong> idx_list;
     std::mutex idx_list_lock;
-    auto do_async_append = [&](RaftAsioPkg& ss, size_t num) {
+    auto do_async_append = [&](RaftAsioPkg& ss, size_t num) -> AsyncTask<void> {
         handlers.clear();
         idx_list.clear();
         for (size_t ii = 0; ii < num; ++ii) {
             std::string test_msg = "test" + std::to_string(ii);
             ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
             msg->put(test_msg);
+            std::vector< ptr<buffer> > __ae_logs{msg};
             ptr< cmd_result< ptr<buffer> > > ret =
-                ss.raftServer->append_entries_ext( {msg} );
+                ASYNC_AWAIT(ss.raftServer->append_entries_ext(__ae_logs));
 
             cmd_result< ptr<buffer> >::handler_type my_handler =
                 std::bind( async_handler,
@@ -1075,7 +1092,7 @@ int slow_heartbeats(bool streaming_mode) {
             handlers.push_back(ret);
         }
     };
-    do_async_append(s1, NUM);
+    ASYNC_AWAIT(do_async_append(s1, NUM));
     TestSuite::sleep_ms(RaftAsioPkg::HEARTBEAT_MS * 1, "wait for replication");
 
     // They should be committed immediately.
@@ -1091,7 +1108,7 @@ int slow_heartbeats(bool streaming_mode) {
     TestSuite::sleep_ms(RaftAsioPkg::HEARTBEAT_MS * 5, "wait for heartbeat delay");
 
     // Append more messages, should be able to commit, as S3 is excluded.
-    do_async_append(s1, NUM);
+    ASYNC_AWAIT(do_async_append(s1, NUM));
     TestSuite::sleep_ms(RaftAsioPkg::HEARTBEAT_MS * 1, "wait for replication");
 
     // S1 and S3's commit index should be advanced, but S3 does not.
@@ -1109,18 +1126,18 @@ int slow_heartbeats(bool streaming_mode) {
     TestSuite::sleep_ms(RaftAsioPkg::HEARTBEAT_MS * 2,
                         "wait for S3 to be part of quorum again");
 
-    CHK_TRUE(s3.raftServer->is_part_of_full_consensus());
+    CHK_TRUE(ASYNC_AWAIT(s3.raftServer->is_part_of_full_consensus()));
 
-    s1.raftServer->shutdown();
-    s2.raftServer->shutdown();
-    s3.raftServer->shutdown();
+    ASYNC_AWAIT(s1.raftServer->shutdown());
+    ASYNC_AWAIT(s2.raftServer->shutdown());
+    ASYNC_AWAIT(s3.raftServer->shutdown());
     TestSuite::sleep_sec(1, "shutting down");
 
     SimpleLogger::shutdown();
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int sm_commit_watcher_test() {
+AsyncTask<int> sm_commit_watcher_test() {
     reset_log_files();
 
     std::string s1_addr = "tcp://127.0.0.1:20010";
@@ -1133,17 +1150,17 @@ int sm_commit_watcher_test() {
     std::vector<RaftAsioPkg*> pkgs = {&s1, &s2, &s3};
 
     _msg("launching asio-raft servers\n");
-    CHK_Z( launch_servers(pkgs, false) );
+    CHK_Z( ASYNC_AWAIT( launch_servers(pkgs, false) ) );
 
     _msg("organizing raft group\n");
-    CHK_Z( make_group(pkgs) );
+    CHK_Z( ASYNC_AWAIT( make_group(pkgs) ) );
 
     // Set async mode.
     for (auto& entry: pkgs) {
         RaftAsioPkg* pp = entry;
         raft_params param = pp->raftServer->get_current_params();
         param.return_method_ = raft_params::async_handler;
-        pp->raftServer->update_params(param);
+        ASYNC_AWAIT(pp->raftServer->update_params(param));
     }
 
     timer_helper tt(3 * 1000 * 1000); // 3 seconds
@@ -1154,13 +1171,15 @@ int sm_commit_watcher_test() {
         ptr<buffer> msg = buffer::alloc(test_msg.size() + 4);
         buffer_serializer bs(msg);
         bs.put_str(test_msg);
-        s1.raftServer->append_entries_ext( {msg} );
+        std::vector< ptr<buffer> > __ae_logs{msg};
+        ASYNC_AWAIT(s1.raftServer->append_entries_ext(__ae_logs));
         raft_server::req_ext_params ext_params;
         uint64_t cur_log_idx = 0;
         ext_params.after_precommit_ = [&](const raft_server::req_ext_cb_params& p) {
             cur_log_idx = p.log_idx;
         };
-        s1.raftServer->append_entries_ext({msg}, ext_params);
+        std::vector< ptr<buffer> > __ae_logs2{msg};
+        ASYNC_AWAIT(s1.raftServer->append_entries_ext(__ae_logs2, ext_params));
 
         for (auto& ss: {&s3, &s2, &s1}) {
             auto ret = ss->raftServer->wait_for_state_machine_commit(cur_log_idx);
@@ -1205,7 +1224,8 @@ int sm_commit_watcher_test() {
         ptr<buffer> msg = buffer::alloc(test_msg.size() + 4);
         buffer_serializer bs(msg);
         bs.put_str(test_msg);
-        s1.raftServer->append_entries_ext( {msg} );
+        std::vector< ptr<buffer> > __ae_logs{msg};
+        ASYNC_AWAIT(s1.raftServer->append_entries_ext(__ae_logs));
 
         ea1.wait_ms(1000);
         ea2.wait_ms(1000);
@@ -1218,16 +1238,16 @@ int sm_commit_watcher_test() {
         CHK_EQ(test_msg, data_str);
     }
 
-    s1.raftServer->shutdown();
-    s2.raftServer->shutdown();
-    s3.raftServer->shutdown();
+    ASYNC_AWAIT(s1.raftServer->shutdown());
+    ASYNC_AWAIT(s2.raftServer->shutdown());
+    ASYNC_AWAIT(s3.raftServer->shutdown());
     TestSuite::sleep_sec(1, "shutting down");
 
     SimpleLogger::shutdown();
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int custom_commit_condition_test() {
+AsyncTask<int> custom_commit_condition_test() {
     reset_log_files();
 
     std::string s1_addr = "tcp://127.0.0.1:20010";
@@ -1240,22 +1260,22 @@ int custom_commit_condition_test() {
     std::vector<RaftAsioPkg*> pkgs = {&s1, &s2, &s3};
 
     _msg("launching asio-raft servers\n");
-    CHK_Z( launch_servers(pkgs, false) );
+    CHK_Z( ASYNC_AWAIT( launch_servers(pkgs, false) ) );
 
     _msg("organizing raft group\n");
-    CHK_Z( make_group(pkgs) );
+    CHK_Z( ASYNC_AWAIT( make_group(pkgs) ) );
 
     // Set async & full consensus mode.
     for (auto& entry: pkgs) {
         RaftAsioPkg* pp = entry;
         raft_params param = pp->raftServer->get_current_params();
         param.return_method_ = raft_params::async_handler;
-        pp->raftServer->update_params(param);
+        ASYNC_AWAIT(pp->raftServer->update_params(param));
     }
 
     // Stop S3.
-    s3.raftServer->shutdown();
-    s3.stopAsio();
+    ASYNC_AWAIT(s3.raftServer->shutdown());
+    ASYNC_AWAIT(s3.stopAsio());
     TestSuite::sleep_ms(RaftAsioPkg::HEARTBEAT_MS * 5, "stop S3");
 
     // Remember the commit index.
@@ -1269,15 +1289,16 @@ int custom_commit_condition_test() {
     std::list< ptr< cmd_result< ptr<buffer> > > > handlers;
     std::list<ulong> idx_list;
     std::mutex idx_list_lock;
-    auto do_async_append = [&]() {
+    auto do_async_append = [&]() -> AsyncTask<void> {
         handlers.clear();
         idx_list.clear();
         for (size_t ii=0; ii<NUM; ++ii) {
             std::string test_msg = "test" + std::to_string(ii);
             ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
             msg->put(test_msg);
+            std::vector< ptr<buffer> > __ae_logs{msg};
             ptr< cmd_result< ptr<buffer> > > ret =
-                s1.raftServer->append_entries_ext( {msg} );
+                ASYNC_AWAIT(s1.raftServer->append_entries_ext(__ae_logs));
 
             cmd_result< ptr<buffer> >::handler_type my_handler =
                 std::bind( async_handler,
@@ -1290,7 +1311,7 @@ int custom_commit_condition_test() {
             handlers.push_back(ret);
         }
     };
-    do_async_append();
+    ASYNC_AWAIT(do_async_append());
 
     TestSuite::sleep_sec(1, "wait for replication");
 
@@ -1303,21 +1324,21 @@ int custom_commit_condition_test() {
     TestSuite::sleep_ms(500, "restarting S3");
 
     // More replication.
-    do_async_append();
+    ASYNC_AWAIT(do_async_append());
     TestSuite::sleep_sec(1, "wait for replication");
     // They should be committed immediately.
     CHK_GT(s1.raftServer->get_committed_log_idx(), commit_idx);
 
-    s1.raftServer->shutdown();
-    s2.raftServer->shutdown();
-    s3.raftServer->shutdown();
+    ASYNC_AWAIT(s1.raftServer->shutdown());
+    ASYNC_AWAIT(s2.raftServer->shutdown());
+    ASYNC_AWAIT(s3.raftServer->shutdown());
     TestSuite::sleep_sec(1, "shutting down");
 
     SimpleLogger::shutdown();
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int full_consensus_with_snapshot_transfer_test() {
+AsyncTask<int> full_consensus_with_snapshot_transfer_test() {
     reset_log_files();
 
     std::string s1_addr = "tcp://127.0.0.1:20010";
@@ -1330,10 +1351,10 @@ int full_consensus_with_snapshot_transfer_test() {
     std::vector<RaftAsioPkg*> pkgs = {&s1, &s2, &s3};
 
     _msg("launching asio-raft servers\n");
-    CHK_Z( launch_servers(pkgs, false) );
+    CHK_Z( ASYNC_AWAIT( launch_servers(pkgs, false) ) );
 
     _msg("organizing raft group\n");
-    CHK_Z( make_group(pkgs) );
+    CHK_Z( ASYNC_AWAIT( make_group(pkgs) ) );
 
     // Set async, full consensus mode, track peers' SM, snapshot distance 10.
     for (auto& entry: pkgs) {
@@ -1344,22 +1365,23 @@ int full_consensus_with_snapshot_transfer_test() {
         param.track_peers_sm_commit_idx_ = true;
         param.snapshot_distance_ = 10;
         param.reserved_log_items_ = 5;
-        pp->raftServer->update_params(param);
+        ASYNC_AWAIT(pp->raftServer->update_params(param));
     }
 
     // Append messages asynchronously.
     std::list< ptr< cmd_result< ptr<buffer> > > > handlers;
     std::list<ulong> idx_list;
     std::mutex idx_list_lock;
-    auto do_async_append = [&](RaftAsioPkg& ss, size_t num) {
+    auto do_async_append = [&](RaftAsioPkg& ss, size_t num) -> AsyncTask<void> {
         handlers.clear();
         idx_list.clear();
         for (size_t ii = 0; ii < num; ++ii) {
             std::string test_msg = "test" + std::to_string(ii);
             ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
             msg->put(test_msg);
+            std::vector< ptr<buffer> > __ae_logs{msg};
             ptr< cmd_result< ptr<buffer> > > ret =
-                ss.raftServer->append_entries_ext( {msg} );
+                ASYNC_AWAIT(ss.raftServer->append_entries_ext(__ae_logs));
 
             cmd_result< ptr<buffer> >::handler_type my_handler =
                 std::bind( async_handler,
@@ -1374,28 +1396,28 @@ int full_consensus_with_snapshot_transfer_test() {
     };
 
     // Append 5 messages.
-    do_async_append(s1, 5);
+    ASYNC_AWAIT(do_async_append(s1, 5));
     TestSuite::sleep_ms(RaftAsioPkg::HEARTBEAT_MS * 2, "wait for replication of 5 msgs");
 
     // Bring down S3.
-    s3.raftServer->shutdown();
-    s3.stopAsio();
+    ASYNC_AWAIT(s3.raftServer->shutdown());
+    ASYNC_AWAIT(s3.stopAsio());
 
     // Wait enough to mark down S3.
     TestSuite::sleep_ms(RaftAsioPkg::HEARTBEAT_MS * 5, "wait to mark down S3");
 
     // Append 20 more messages (S3 is down).
-    do_async_append(s1, 20);
+    ASYNC_AWAIT(do_async_append(s1, 20));
     TestSuite::sleep_ms(RaftAsioPkg::HEARTBEAT_MS * 2, "wait for replication of 20 msgs");
 
     uint64_t commit_before_restart = s1.raftServer->get_committed_log_idx();
     _msg("commit index before restart: %zu\n", commit_before_restart);
 
     // Bring down both S1 and S2.
-    s1.raftServer->shutdown();
-    s1.stopAsio();
-    s2.raftServer->shutdown();
-    s2.stopAsio();
+    ASYNC_AWAIT(s1.raftServer->shutdown());
+    ASYNC_AWAIT(s1.stopAsio());
+    ASYNC_AWAIT(s2.raftServer->shutdown());
+    ASYNC_AWAIT(s2.stopAsio());
     TestSuite::sleep_sec(1, "all servers down");
 
     // Restart S1 and S2 with the same params.
@@ -1437,7 +1459,7 @@ int full_consensus_with_snapshot_transfer_test() {
 
     // Before snapshot install is done, append one more message.
     uint64_t commit_idx = leader->raftServer->get_committed_log_idx();
-    do_async_append(*leader, 1);
+    ASYNC_AWAIT(do_async_append(*leader, 1));
     TestSuite::sleep_ms(RaftAsioPkg::HEARTBEAT_MS * 2, "wait for commit");
 
     // It should be committed immediately (S1 + S2 form the quorum,
@@ -1448,13 +1470,13 @@ int full_consensus_with_snapshot_transfer_test() {
     s3.getTestSm()->setSnpDelay(0);
     TestSuite::sleep_sec(2, "wait for S3 to catch up");
 
-    s1.raftServer->shutdown();
-    s2.raftServer->shutdown();
-    s3.raftServer->shutdown();
+    ASYNC_AWAIT(s1.raftServer->shutdown());
+    ASYNC_AWAIT(s2.raftServer->shutdown());
+    ASYNC_AWAIT(s3.raftServer->shutdown());
     TestSuite::sleep_sec(1, "shutting down");
 
     SimpleLogger::shutdown();
-    return 0;
+    ASYNC_RETURN(0);
 }
 
 }  // namespace custom_quorum_test;

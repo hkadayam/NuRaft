@@ -31,7 +31,7 @@ using raft_result = cmd_result< ptr<buffer> >;
 
 namespace new_joiner_test {
 
-int append_logs(size_t num_appends,
+AsyncTask<int> append_logs(size_t num_appends,
                 RaftPkg& leader,
                 const std::vector<RaftPkg*>& pkgs)
 {
@@ -59,10 +59,10 @@ int append_logs(size_t num_appends,
     leader.fNet->execReqResp();
     CHK_Z( wait_for_sm_exec(pkgs, COMMIT_TIMEOUT_SEC) );
 
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int add_new_joiner(RaftPkg& leader,
+AsyncTask<int> add_new_joiner(RaftPkg& leader,
                    RaftPkg& new_joiner,
                    const std::vector<RaftPkg*>& pkgs_old,
                    const std::vector<RaftPkg*>& pkgs_new)
@@ -85,10 +85,10 @@ int add_new_joiner(RaftPkg& leader,
         CHK_TRUE( m->raftServer->get_srv_config(new_joiner.myId)->is_new_joiner() );
     }
 
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int basic_test() {
+AsyncTask<int> basic_test() {
     reset_log_files();
     ptr<FakeNetworkBase> f_base = cs_new<FakeNetworkBase>();
 
@@ -104,20 +104,20 @@ int basic_test() {
     std::vector<RaftPkg*> pkgs_old = {&s1, &s2};
     std::vector<RaftPkg*> pkgs_new = {&s1, &s2, &s3};
 
-    CHK_Z( launch_servers( pkgs_new ) );
-    CHK_Z( make_group( pkgs_old ) );
+    CHK_Z( ASYNC_AWAIT( launch_servers( pkgs_new ) ) );
+    CHK_Z( ASYNC_AWAIT( make_group( pkgs_old ) ) );
 
     for (auto& entry: pkgs_new) {
         RaftPkg* pp = entry;
         raft_params param = pp->raftServer->get_current_params();
         param.return_method_ = raft_params::async_handler;
         param.use_new_joiner_type_ = true;
-        pp->raftServer->update_params(param);
+        ASYNC_AWAIT(pp->raftServer->update_params(param));
     }
 
     const size_t NUM = 10;
-    CHK_Z( append_logs(NUM, s1, pkgs_old) );
-    CHK_Z( add_new_joiner(s1, s3, pkgs_old, pkgs_new) );
+    CHK_Z( ASYNC_AWAIT( append_logs(NUM, s1, pkgs_old) ) );
+    CHK_Z( ASYNC_AWAIT( add_new_joiner(s1, s3, pkgs_old, pkgs_new) ) );
 
     // Send snapshot.
     s1.fTimer->invoke( timer_task_type::heartbeat_timer );
@@ -138,16 +138,16 @@ int basic_test() {
 
     print_stats(pkgs_new);
 
-    s1.raftServer->shutdown();
-    s2.raftServer->shutdown();
-    s3.raftServer->shutdown();
+    ASYNC_AWAIT(s1.raftServer->shutdown());
+    ASYNC_AWAIT(s2.raftServer->shutdown());
+    ASYNC_AWAIT(s3.raftServer->shutdown());
 
     f_base->destroy();
 
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int initiate_vote_test() {
+AsyncTask<int> initiate_vote_test() {
     reset_log_files();
     ptr<FakeNetworkBase> f_base = cs_new<FakeNetworkBase>();
 
@@ -166,8 +166,8 @@ int initiate_vote_test() {
     std::vector<RaftPkg*> pkgs_old = {&s1, &s2, &s3};
     std::vector<RaftPkg*> pkgs_new = {&s1, &s2, &s3, &s4};
 
-    CHK_Z( launch_servers( pkgs_new ) );
-    CHK_Z( make_group( pkgs_old ) );
+    CHK_Z( ASYNC_AWAIT( launch_servers( pkgs_new ) ) );
+    CHK_Z( ASYNC_AWAIT( make_group( pkgs_old ) ) );
 
     for (auto& entry: pkgs_new) {
         RaftPkg* pp = entry;
@@ -178,12 +178,12 @@ int initiate_vote_test() {
         // Avoid snapshot.
         param.reserved_log_items_ = 1000;
         param.snapshot_distance_ = 1000;
-        pp->raftServer->update_params(param);
+        ASYNC_AWAIT(pp->raftServer->update_params(param));
     }
 
     const size_t NUM = 10;
-    CHK_Z( append_logs(NUM, s1, pkgs_old) );
-    CHK_Z( add_new_joiner(s1, s4, pkgs_old, pkgs_new) );
+    CHK_Z( ASYNC_AWAIT( append_logs(NUM, s1, pkgs_old) ) );
+    CHK_Z( ASYNC_AWAIT( add_new_joiner(s1, s4, pkgs_old, pkgs_new) ) );
 
     // Append more logs, but replicate to S2 only.
     // It should be able to commit even with 2 servers, as S4 is still new joiner.
@@ -217,7 +217,7 @@ int initiate_vote_test() {
         RaftPkg* pp = entry;
         raft_params param = pp->raftServer->get_current_params();
         param.max_append_size_ = 1;
-        pp->raftServer->update_params(param);
+        ASYNC_AWAIT(pp->raftServer->update_params(param));
     }
 
     s1.fTimer->invoke( timer_task_type::heartbeat_timer );
@@ -255,16 +255,16 @@ int initiate_vote_test() {
 
     print_stats(pkgs_new);
 
-    s1.raftServer->shutdown();
-    s2.raftServer->shutdown();
-    s3.raftServer->shutdown();
+    ASYNC_AWAIT(s1.raftServer->shutdown());
+    ASYNC_AWAIT(s2.raftServer->shutdown());
+    ASYNC_AWAIT(s3.raftServer->shutdown());
 
     f_base->destroy();
 
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int new_joiner_take_over_test() {
+AsyncTask<int> new_joiner_take_over_test() {
     reset_log_files();
     ptr<FakeNetworkBase> f_base = cs_new<FakeNetworkBase>();
 
@@ -283,21 +283,21 @@ int new_joiner_take_over_test() {
     std::vector<RaftPkg*> pkgs_old = {&s1, &s2, &s3};
     std::vector<RaftPkg*> pkgs_new = {&s1, &s2, &s3, &s4};
 
-    CHK_Z( launch_servers( pkgs_new ) );
-    CHK_Z( make_group( pkgs_old ) );
+    CHK_Z( ASYNC_AWAIT( launch_servers( pkgs_new ) ) );
+    CHK_Z( ASYNC_AWAIT( make_group( pkgs_old ) ) );
 
     for (auto& entry: pkgs_new) {
         RaftPkg* pp = entry;
         raft_params param = pp->raftServer->get_current_params();
         param.return_method_ = raft_params::async_handler;
         param.use_new_joiner_type_ = true;
-        pp->raftServer->update_params(param);
+        ASYNC_AWAIT(pp->raftServer->update_params(param));
     }
 
     // Setting it to 8, as 10 makes the last config index 15.
     const size_t NUM = 8;
-    CHK_Z( append_logs(NUM, s1, pkgs_old) );
-    CHK_Z( add_new_joiner(s1, s4, pkgs_old, pkgs_new) );
+    CHK_Z( ASYNC_AWAIT( append_logs(NUM, s1, pkgs_old) ) );
+    CHK_Z( ASYNC_AWAIT( add_new_joiner(s1, s4, pkgs_old, pkgs_new) ) );
 
     // Now S3 takes over the leadership.
     s2.fTimer->invoke( timer_task_type::election_timer );
@@ -331,13 +331,13 @@ int new_joiner_take_over_test() {
 
     print_stats(pkgs_new);
 
-    s1.raftServer->shutdown();
-    s2.raftServer->shutdown();
-    s3.raftServer->shutdown();
+    ASYNC_AWAIT(s1.raftServer->shutdown());
+    ASYNC_AWAIT(s2.raftServer->shutdown());
+    ASYNC_AWAIT(s3.raftServer->shutdown());
 
     f_base->destroy();
 
-    return 0;
+    ASYNC_RETURN(0);
 }
 
 }  // namespace new_joiner_test;

@@ -45,38 +45,39 @@ public:
         ASYNC_RETURN(ret);
     }
 
-    ptr<buffer> pre_commit(const ulong log_idx, buffer& data) {
-        return nullptr;
+    AsyncTask<ptr<buffer>> pre_commit(const ulong log_idx, buffer& data) {
+        ASYNC_RETURN(nullptr);
     }
 
-    void rollback(const ulong log_idx, buffer& data) { }
-    void save_snapshot_data(snapshot& s, const ulong offset, buffer& data) { }
-    void save_logical_snp_obj(snapshot& s,
-                              ulong& obj_id,
-                              buffer& data,
-                              bool is_first_obj,
-                              bool is_last_obj)
+    AsyncTask<void> rollback(const ulong log_idx, buffer& data) { ASYNC_RETURN_VOID; }
+    AsyncTask<void> save_snapshot_data(snapshot& s, const ulong offset, buffer& data) { ASYNC_RETURN_VOID; }
+    AsyncTask<void> save_logical_snp_obj(snapshot& s,
+                                         ulong& obj_id,
+                                         buffer& data,
+                                         bool is_first_obj,
+                                         bool is_last_obj)
     {
         obj_id++;
+        ASYNC_RETURN_VOID;
     }
-    bool apply_snapshot(snapshot& s) {
-        return true;
+    AsyncTask<bool> apply_snapshot(snapshot& s) {
+        ASYNC_RETURN(true);
     }
-    int read_snapshot_data(snapshot& s, const ulong offset, buffer& data) {
-        return 0;
+    AsyncTask<int> read_snapshot_data(snapshot& s, const ulong offset, buffer& data) {
+        ASYNC_RETURN(0);
     }
 
-    int read_logical_snp_obj(snapshot& s,
-                             void*& user_snp_ctx,
-                             ulong obj_id,
-                             ptr<buffer>& data_out,
-                             bool& is_last_obj)
+    AsyncTask<int> read_logical_snp_obj(snapshot& s,
+                                        void*& user_snp_ctx,
+                                        ulong obj_id,
+                                        ptr<buffer>& data_out,
+                                        bool& is_last_obj)
     {
         is_last_obj = true;
         data_out = buffer::alloc(sizeof(ulong));
         data_out->put(obj_id);
         data_out->pos(0);
-        return 0;
+        ASYNC_RETURN(0);
     }
 
     void free_user_snp_ctx(void*& user_snp_ctx) { }

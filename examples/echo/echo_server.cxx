@@ -79,7 +79,8 @@ void append_log(const std::string& cmd,
     ptr<TestSuite::Timer> timer = cs_new<TestSuite::Timer>();
 
     // Do append.
-    ptr<raft_result> ret = stuff.raft_instance_->append_entries_ext( {new_log} );
+    std::vector< ptr<buffer> > logs{new_log};
+    ptr<raft_result> ret = SYNC_BRIDGE(stuff.raft_instance_->append_entries_ext(logs));
 
     if (!ret->get_accepted()) {
         // Log append rejected, usually because this node is not a leader.

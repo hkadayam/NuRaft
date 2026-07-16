@@ -543,8 +543,8 @@ AsyncTask<ptr<req_msg>> raft_server::create_append_entries_req(ptr<peer>& pp ,
     if ((last_log_idx + 1) >= cur_nxt_idx) {
         log_entries = ptr<std::vector<ptr<log_entry>>>();
     } else if (entries_valid) {
-        log_entries = log_store_->log_entries_ext(last_log_idx + 1, end_idx,
-                                                  p.get_next_batch_size_hint_in_bytes());
+        log_entries = ASYNC_AWAIT(log_store_->log_entries_ext(last_log_idx + 1, end_idx,
+                                                              p.get_next_batch_size_hint_in_bytes()));
         if (log_entries == nullptr) {
             p_wn("failed to retrieve log entries: %" PRIu64 " - %" PRIu64,
                  last_log_idx + 1, end_idx);
@@ -1258,8 +1258,7 @@ AsyncTask<void> raft_server::handle_append_entries_resp(resp_msg& resp) {
 
         cb_func::Param param(id_, leader_, p->get_id());
         param.ctx = &new_matched_idx;
-        CbReturnCode rc = ctx_->cb_func_.call
-                          ( cb_func::GotAppendEntryRespFromPeer, &param );
+        CbReturnCode rc = ctx_->cb_func_.call(cb_func::GotAppendEntryRespFromPeer, &param);
         (void)rc;
 
         // Try to enable stream
@@ -1446,7 +1445,7 @@ AsyncTask<void> raft_server::handle_append_entries_resp(resp_msg& resp) {
                    this->ctx_->get_params()->election_timeout_lower_bound_;
         };
         ASYNC_AWAIT(become_follower());
-        ASYNC_AWAIT(update_rand_timeout());
+        update_rand_timeout();
 
         // Clear live flag to avoid pre-vote rejection.
         hb_alive_ = false;

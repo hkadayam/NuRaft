@@ -156,9 +156,15 @@ public:
         if (customIoContext) {
             asio_opt.custom_io_context_ = customIoContext;
         }
+#ifndef NURAFT_CORO_MODE
         asioSvc = use_global_asio
                   ? nuraft_global_mgr::init_asio_service(asio_opt, myLog)
                   : cs_new<asio_service>(asio_opt, myLog);
+#else
+        // Coro mode has no global_mgr — always construct a per-server asio_service.
+        (void)use_global_asio;
+        asioSvc = cs_new<asio_service>(asio_opt, myLog);
+#endif
 
         int raft_port = 20000 + myId * 10;
         ptr<rpc_listener> listener
@@ -205,9 +211,15 @@ public:
             asio_opt.server_key_file_   = "./key.pem";
         }
 
+#ifndef NURAFT_CORO_MODE
         asioSvc = use_global_asio
                   ? nuraft_global_mgr::init_asio_service(asio_opt, myLog)
                   : cs_new<asio_service>(asio_opt, myLog);
+#else
+        // Coro mode has no global_mgr — always construct a per-server asio_service.
+        (void)use_global_asio;
+        asioSvc = cs_new<asio_service>(asio_opt, myLog);
+#endif
 
         int raft_port = 20000 + myId * 10;
         ptr<rpc_listener> listener
@@ -239,7 +251,7 @@ public:
         asioListener->listen(raftServer);
     }
 
-    void stopAsio() {
+    AsyncTask<void> stopAsio() {
         if (asioListener) {
             asioListener->stop();
             asioListener->shutdown();
@@ -253,6 +265,7 @@ public:
                 count++;
             }
         }
+        ASYNC_RETURN_VOID;
     }
 
     void dbgLog(const std::string& msg) {

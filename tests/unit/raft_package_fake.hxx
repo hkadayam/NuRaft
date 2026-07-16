@@ -250,11 +250,11 @@ static cb_func::ReturnCode ATTR_UNUSED cb_default(
 // ==============
 
 
-static INT_UNUSED launch_servers(const std::vector<RaftPkg*>& pkgs,
-                                 raft_params* custom_params = nullptr,
-                                 bool restart = false,
-                                 cb_func::func_type callback = cb_default,
-                                 std::function<void(RaftPkg*)> init_cb = nullptr)
+static AsyncTask<int> launch_servers(const std::vector<RaftPkg*>& pkgs,
+                                     raft_params* custom_params = nullptr,
+                                     bool restart = false,
+                                     cb_func::func_type callback = cb_default,
+                                     std::function<void(RaftPkg*)> init_cb = nullptr)
 {
     size_t num_srvs = pkgs.size();
     CHK_GT(num_srvs, 0);
@@ -272,11 +272,11 @@ static INT_UNUSED launch_servers(const std::vector<RaftPkg*>& pkgs,
         ff->fNet->listen(ff->raftServer);
         ff->fTimer->invoke( timer_task_type::election_timer );
     }
-    return 0;
+    ASYNC_RETURN(0);
 }
 
 /// pkgs[0] becomes leader
-static INT_UNUSED make_group(const std::vector<RaftPkg*>& pkgs) {
+static AsyncTask<int> make_group(const std::vector<RaftPkg*>& pkgs) {
     size_t num_srvs = pkgs.size();
     CHK_GT(num_srvs, 0);
 
@@ -286,7 +286,7 @@ static INT_UNUSED make_group(const std::vector<RaftPkg*>& pkgs) {
         RaftPkg* ff = pkgs[ii];
 
         // Add to leader.
-        leader->raftServer->add_srv( *(ff->getTestMgr()->get_srv_config()) );
+        ASYNC_AWAIT( leader->raftServer->add_srv( *(ff->getTestMgr()->get_srv_config()) ) );
 
         // Join req/resp.
         leader->fNet->execReqResp();
@@ -317,7 +317,7 @@ static INT_UNUSED make_group(const std::vector<RaftPkg*>& pkgs) {
         // Wait for bg commit for new node.
         CHK_Z( wait_for_sm_exec(pkgs, COMMIT_TIMEOUT_SEC) );
     }
-    return 0;
+    ASYNC_RETURN(0);
 }
 
 static VOID_UNUSED print_stats(const std::vector<RaftPkg*>& pkgs) {

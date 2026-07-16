@@ -873,6 +873,11 @@ AsyncTask<void> raft_server::on_snapshot_completed(ptr<snapshot> s,
                     new_snp->get_last_log_idx() - (ulong)params->reserved_log_items_;
                 p_in("log_store_ compact upto %" PRIu64 "", compact_upto);
 
+#ifdef NURAFT_CORO_MODE
+                bool compact_ok = ASYNC_AWAIT(log_store_->compact(compact_upto));
+                ptr<std::exception> exp = nullptr;
+                on_log_compacted(compact_upto, compact_ok, exp);
+#else
                 cmd_result<bool>::handler_type handler =
                     (cmd_result<bool>::handler_type)std::bind(
                         &raft_server::on_log_compacted,
@@ -882,6 +887,7 @@ AsyncTask<void> raft_server::on_snapshot_completed(ptr<snapshot> s,
                         std::placeholders::_2);
 
                 log_store_->compact_async(compact_upto, handler);
+#endif
             }
         }
     } while (false);

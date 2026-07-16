@@ -33,7 +33,7 @@ using raft_result = cmd_result< ptr<buffer> >;
 
 namespace leader_election_test {
 
-int leader_election_basic_test() {
+AsyncTask<int> leader_election_basic_test() {
     reset_log_files();
     ptr<FakeNetworkBase> f_base = cs_new<FakeNetworkBase>();
 
@@ -46,8 +46,8 @@ int leader_election_basic_test() {
     RaftPkg s3(f_base, 3, s3_addr);
     std::vector<RaftPkg*> pkgs = {&s1, &s2, &s3};
 
-    CHK_Z( launch_servers( pkgs ) );
-    CHK_Z( make_group( pkgs ) );
+    CHK_Z( ASYNC_AWAIT( launch_servers( pkgs ) ) );
+    CHK_Z( ASYNC_AWAIT( make_group( pkgs ) ) );
 
     // Keep the last log index.
     uint64_t last_idx = s1.raftServer->get_last_log_idx();
@@ -95,16 +95,16 @@ int leader_election_basic_test() {
 
     print_stats(pkgs);
 
-    s3.raftServer->shutdown();
-    s1.raftServer->shutdown();
-    s2.raftServer->shutdown();
+    ASYNC_AWAIT(s3.raftServer->shutdown());
+    ASYNC_AWAIT(s1.raftServer->shutdown());
+    ASYNC_AWAIT(s2.raftServer->shutdown());
 
     f_base->destroy();
 
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int leader_election_priority_test() {
+AsyncTask<int> leader_election_priority_test() {
     reset_log_files();
     ptr<FakeNetworkBase> f_base = cs_new<FakeNetworkBase>();
 
@@ -117,11 +117,11 @@ int leader_election_priority_test() {
     RaftPkg s3(f_base, 3, s3_addr);
     std::vector<RaftPkg*> pkgs = {&s1, &s2, &s3};
 
-    CHK_Z( launch_servers( pkgs ) );
-    CHK_Z( make_group( pkgs ) );
+    CHK_Z( ASYNC_AWAIT( launch_servers( pkgs ) ) );
+    CHK_Z( ASYNC_AWAIT( make_group( pkgs ) ) );
 
     // Set the priority of S2 to 100.
-    CHK_EQ( raft_server::PrioritySetResult::SET, s1.raftServer->set_priority(2, 100) );
+    CHK_EQ( raft_server::PrioritySetResult::SET, ASYNC_AWAIT( s1.raftServer->set_priority(2, 100) ) );
     // Send priority change reqs.
     s1.fNet->execReqResp();
     // Send reqs again for commit.
@@ -129,7 +129,7 @@ int leader_election_priority_test() {
     CHK_Z( wait_for_sm_exec(pkgs, COMMIT_TIMEOUT_SEC) );
 
     // Set the priority of S3 to 85.
-    CHK_EQ( raft_server::PrioritySetResult::SET, s1.raftServer->set_priority(3, 85) );
+    CHK_EQ( raft_server::PrioritySetResult::SET, ASYNC_AWAIT( s1.raftServer->set_priority(3, 85) ) );
     // Send priority change reqs.
     s1.fNet->execReqResp();
     // Send reqs again for commit.
@@ -182,16 +182,16 @@ int leader_election_priority_test() {
 
     print_stats(pkgs);
 
-    s1.raftServer->shutdown();
-    s2.raftServer->shutdown();
-    s3.raftServer->shutdown();
+    ASYNC_AWAIT(s1.raftServer->shutdown());
+    ASYNC_AWAIT(s2.raftServer->shutdown());
+    ASYNC_AWAIT(s3.raftServer->shutdown());
 
     f_base->destroy();
 
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int leader_election_with_aggressive_node_test() {
+AsyncTask<int> leader_election_with_aggressive_node_test() {
     reset_log_files();
     ptr<FakeNetworkBase> f_base = cs_new<FakeNetworkBase>();
 
@@ -204,23 +204,23 @@ int leader_election_with_aggressive_node_test() {
     RaftPkg s3(f_base, 3, s3_addr);
     std::vector<RaftPkg*> pkgs = {&s1, &s2, &s3};
 
-    CHK_Z( launch_servers( pkgs ) );
-    CHK_Z( make_group( pkgs ) );
+    CHK_Z( ASYNC_AWAIT( launch_servers( pkgs ) ) );
+    CHK_Z( ASYNC_AWAIT( make_group( pkgs ) ) );
 
     // Set the priority of S1 to 100.
-    CHK_EQ( raft_server::PrioritySetResult::SET, s1.raftServer->set_priority(1, 100) );
+    CHK_EQ( raft_server::PrioritySetResult::SET, ASYNC_AWAIT( s1.raftServer->set_priority(1, 100) ) );
     s1.fNet->execReqResp();
     s1.fNet->execReqResp();
     CHK_Z( wait_for_sm_exec(pkgs, COMMIT_TIMEOUT_SEC) );
 
     // Set the priority of S2 to 50.
-    CHK_EQ( raft_server::PrioritySetResult::SET, s1.raftServer->set_priority(2, 50) );
+    CHK_EQ( raft_server::PrioritySetResult::SET, ASYNC_AWAIT( s1.raftServer->set_priority(2, 50) ) );
     s1.fNet->execReqResp();
     s1.fNet->execReqResp();
     CHK_Z( wait_for_sm_exec(pkgs, COMMIT_TIMEOUT_SEC) );
 
     // Set the priority of S3 to 1.
-    CHK_EQ( raft_server::PrioritySetResult::SET, s1.raftServer->set_priority(3, 1) );
+    CHK_EQ( raft_server::PrioritySetResult::SET, ASYNC_AWAIT( s1.raftServer->set_priority(3, 1) ) );
     s1.fNet->execReqResp();
     s1.fNet->execReqResp();
     CHK_Z( wait_for_sm_exec(pkgs, COMMIT_TIMEOUT_SEC) );
@@ -266,15 +266,15 @@ int leader_election_with_aggressive_node_test() {
 
     print_stats(pkgs);
 
-    s1.raftServer->shutdown();
-    s2.raftServer->shutdown();
-    s3.raftServer->shutdown();
+    ASYNC_AWAIT(s1.raftServer->shutdown());
+    ASYNC_AWAIT(s2.raftServer->shutdown());
+    ASYNC_AWAIT(s3.raftServer->shutdown());
 
     f_base->destroy();
 
-    return 0;
+    ASYNC_RETURN(0);
 }
-int leader_election_with_catching_up_server_test() {
+AsyncTask<int> leader_election_with_catching_up_server_test() {
     reset_log_files();
     ptr<FakeNetworkBase> f_base = cs_new<FakeNetworkBase>();
 
@@ -285,12 +285,12 @@ int leader_election_with_catching_up_server_test() {
     RaftPkg s2(f_base, 2, s2_addr);
     std::vector<RaftPkg*> pkgs = {&s1, &s2};
 
-    CHK_Z( launch_servers( pkgs ) );
+    CHK_Z( ASYNC_AWAIT( launch_servers( pkgs ) ) );
 
     // Set priority of S1 to 80 and S2 to 100.
     // Each server thinks it's a leader
-    CHK_EQ( raft_server::PrioritySetResult::SET, s1.raftServer->set_priority(1, 80) );
-    CHK_EQ( raft_server::PrioritySetResult::SET, s2.raftServer->set_priority(2, 100) );
+    CHK_EQ( raft_server::PrioritySetResult::SET, ASYNC_AWAIT( s1.raftServer->set_priority(1, 80) ) );
+    CHK_EQ( raft_server::PrioritySetResult::SET, ASYNC_AWAIT( s2.raftServer->set_priority(2, 100) ) );
 
     // Append logs to S1 to trigger log compaction.
     for (auto& entry: pkgs) {
@@ -298,7 +298,7 @@ int leader_election_with_catching_up_server_test() {
         raft_params param = pp->raftServer->get_current_params();
         param.return_method_ = raft_params::async_handler;
         param.log_sync_stop_gap_ = 0;
-        pp->raftServer->update_params(param);
+        ASYNC_AWAIT(pp->raftServer->update_params(param));
     }
     const size_t NUM = 10;
     std::list< ptr< cmd_result< ptr<buffer> > > > handlers;
@@ -306,8 +306,9 @@ int leader_election_with_catching_up_server_test() {
         std::string test_msg = "test" + std::to_string(ii);
         ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
         msg->put(test_msg);
+        std::vector< ptr<buffer> > __ae_logs{msg};
         ptr< cmd_result< ptr<buffer> > > ret =
-            s1.raftServer->append_entries_ext( {msg} );
+            ASYNC_AWAIT(s1.raftServer->append_entries_ext(__ae_logs));
 
         CHK_TRUE( ret->get_accepted() );
 
@@ -326,7 +327,7 @@ int leader_election_with_catching_up_server_test() {
     }
 
     // Add S2 to S1.
-    s1.raftServer->add_srv( *s2.getTestMgr()->get_srv_config() );
+    ASYNC_AWAIT(s1.raftServer->add_srv( *s2.getTestMgr()->get_srv_config() ));
 
     // Join req/resp.
     s1.fNet->execReqResp();
@@ -357,15 +358,15 @@ int leader_election_with_catching_up_server_test() {
 
     print_stats(pkgs);
 
-    s1.raftServer->shutdown();
-    s2.raftServer->shutdown();
+    ASYNC_AWAIT(s1.raftServer->shutdown());
+    ASYNC_AWAIT(s2.raftServer->shutdown());
 
     f_base->destroy();
 
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int leadership_takeover_basic_test() {
+AsyncTask<int> leadership_takeover_basic_test() {
     reset_log_files();
     ptr<FakeNetworkBase> f_base = cs_new<FakeNetworkBase>();
 
@@ -378,11 +379,11 @@ int leadership_takeover_basic_test() {
     RaftPkg s3(f_base, 3, s3_addr);
     std::vector<RaftPkg*> pkgs = {&s1, &s2, &s3};
 
-    CHK_Z( launch_servers( pkgs ) );
-    CHK_Z( make_group( pkgs ) );
+    CHK_Z( ASYNC_AWAIT( launch_servers( pkgs ) ) );
+    CHK_Z( ASYNC_AWAIT( make_group( pkgs ) ) );
 
     // Set the priority of S2 to 10.
-    CHK_EQ( raft_server::PrioritySetResult::SET, s1.raftServer->set_priority(2, 10) );
+    CHK_EQ( raft_server::PrioritySetResult::SET, ASYNC_AWAIT( s1.raftServer->set_priority(2, 10) ) );
     // Send priority change reqs.
     s1.fNet->execReqResp();
     // Send reqs again for commit.
@@ -390,7 +391,7 @@ int leadership_takeover_basic_test() {
     CHK_Z( wait_for_sm_exec(pkgs, COMMIT_TIMEOUT_SEC) );
 
     // Set the priority of S3 to 5.
-    CHK_EQ( raft_server::PrioritySetResult::SET, s1.raftServer->set_priority(3, 5) );
+    CHK_EQ( raft_server::PrioritySetResult::SET, ASYNC_AWAIT( s1.raftServer->set_priority(3, 5) ) );
     // Send priority change reqs.
     s1.fNet->execReqResp();
     // Send reqs again for commit.
@@ -449,16 +450,16 @@ int leadership_takeover_basic_test() {
 
     print_stats(pkgs);
 
-    s1.raftServer->shutdown();
-    s2.raftServer->shutdown();
-    s3.raftServer->shutdown();
+    ASYNC_AWAIT(s1.raftServer->shutdown());
+    ASYNC_AWAIT(s2.raftServer->shutdown());
+    ASYNC_AWAIT(s3.raftServer->shutdown());
 
     f_base->destroy();
 
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int leadership_takeover_designated_successor_test() {
+AsyncTask<int> leadership_takeover_designated_successor_test() {
     reset_log_files();
     ptr<FakeNetworkBase> f_base = cs_new<FakeNetworkBase>();
 
@@ -471,11 +472,11 @@ int leadership_takeover_designated_successor_test() {
     RaftPkg s3(f_base, 3, s3_addr);
     std::vector<RaftPkg*> pkgs = {&s1, &s2, &s3};
 
-    CHK_Z( launch_servers( pkgs ) );
-    CHK_Z( make_group( pkgs ) );
+    CHK_Z( ASYNC_AWAIT( launch_servers( pkgs ) ) );
+    CHK_Z( ASYNC_AWAIT( make_group( pkgs ) ) );
 
     // Set the priority of S2 to 10.
-    CHK_EQ( raft_server::PrioritySetResult::SET, s1.raftServer->set_priority(2, 10) );
+    CHK_EQ( raft_server::PrioritySetResult::SET, ASYNC_AWAIT( s1.raftServer->set_priority(2, 10) ) );
     // Send priority change reqs.
     s1.fNet->execReqResp();
     // Send reqs again for commit.
@@ -483,7 +484,7 @@ int leadership_takeover_designated_successor_test() {
     CHK_Z( wait_for_sm_exec(pkgs, COMMIT_TIMEOUT_SEC) );
 
     // Set the priority of S3 to 5.
-    CHK_EQ( raft_server::PrioritySetResult::SET, s1.raftServer->set_priority(3, 5) );
+    CHK_EQ( raft_server::PrioritySetResult::SET, ASYNC_AWAIT( s1.raftServer->set_priority(3, 5) ) );
     // Send priority change reqs.
     s1.fNet->execReqResp();
     // Send reqs again for commit.
@@ -568,16 +569,16 @@ int leadership_takeover_designated_successor_test() {
 
     print_stats(pkgs);
 
-    s1.raftServer->shutdown();
-    s2.raftServer->shutdown();
-    s3.raftServer->shutdown();
+    ASYNC_AWAIT(s1.raftServer->shutdown());
+    ASYNC_AWAIT(s2.raftServer->shutdown());
+    ASYNC_AWAIT(s3.raftServer->shutdown());
 
     f_base->destroy();
 
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int leadership_takeover_by_request_test() {
+AsyncTask<int> leadership_takeover_by_request_test() {
     reset_log_files();
     ptr<FakeNetworkBase> f_base = cs_new<FakeNetworkBase>();
 
@@ -590,11 +591,11 @@ int leadership_takeover_by_request_test() {
     RaftPkg s3(f_base, 3, s3_addr);
     std::vector<RaftPkg*> pkgs = {&s1, &s2, &s3};
 
-    CHK_Z( launch_servers( pkgs ) );
-    CHK_Z( make_group( pkgs ) );
+    CHK_Z( ASYNC_AWAIT( launch_servers( pkgs ) ) );
+    CHK_Z( ASYNC_AWAIT( make_group( pkgs ) ) );
 
     // Set the priority of S2 to 10.
-    CHK_EQ( raft_server::PrioritySetResult::SET, s1.raftServer->set_priority(2, 10) );
+    CHK_EQ( raft_server::PrioritySetResult::SET, ASYNC_AWAIT( s1.raftServer->set_priority(2, 10) ) );
     // Send priority change reqs.
     s1.fNet->execReqResp();
     // Send reqs again for commit.
@@ -602,7 +603,7 @@ int leadership_takeover_by_request_test() {
     CHK_Z( wait_for_sm_exec(pkgs, COMMIT_TIMEOUT_SEC) );
 
     // Set the priority of S3 to 5.
-    CHK_EQ( raft_server::PrioritySetResult::SET, s1.raftServer->set_priority(3, 5) );
+    CHK_EQ( raft_server::PrioritySetResult::SET, ASYNC_AWAIT( s1.raftServer->set_priority(3, 5) ) );
     // Send priority change reqs.
     s1.fNet->execReqResp();
     // Send reqs again for commit.
@@ -610,7 +611,7 @@ int leadership_takeover_by_request_test() {
     CHK_Z( wait_for_sm_exec(pkgs, COMMIT_TIMEOUT_SEC) );
 
     // Request leadership by the current leader, should fail.
-    CHK_FALSE( s1.raftServer->request_leadership() );
+    CHK_FALSE( ASYNC_AWAIT( s1.raftServer->request_leadership() ) );
 
     // Set callback function to refuse resignation.
     bool refuse_request = true;
@@ -626,7 +627,7 @@ int leadership_takeover_by_request_test() {
 
     // S3 requests the leadership from S1, and it is supposed to be declined.
     s1.dbgLog(" --- request leadership ---");
-    CHK_TRUE( s3.raftServer->request_leadership() );
+    CHK_TRUE( ASYNC_AWAIT( s3.raftServer->request_leadership() ) );
     // Send request.
     s3.fNet->execReqResp();
 
@@ -641,7 +642,7 @@ int leadership_takeover_by_request_test() {
     // S3 requests the leadership from S1. Now it should succeed.
     refuse_request = false;
     s1.dbgLog(" --- request leadership ---");
-    CHK_TRUE( s3.raftServer->request_leadership() );
+    CHK_TRUE( ASYNC_AWAIT( s3.raftServer->request_leadership() ) );
     // Send request.
     s3.fNet->execReqResp();
 
@@ -669,16 +670,16 @@ int leadership_takeover_by_request_test() {
 
     print_stats(pkgs);
 
-    s1.raftServer->shutdown();
-    s2.raftServer->shutdown();
-    s3.raftServer->shutdown();
+    ASYNC_AWAIT(s1.raftServer->shutdown());
+    ASYNC_AWAIT(s2.raftServer->shutdown());
+    ASYNC_AWAIT(s3.raftServer->shutdown());
 
     f_base->destroy();
 
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int leadership_takeover_offline_candidate_test() {
+AsyncTask<int> leadership_takeover_offline_candidate_test() {
     reset_log_files();
     ptr<FakeNetworkBase> f_base = cs_new<FakeNetworkBase>();
 
@@ -695,11 +696,11 @@ int leadership_takeover_offline_candidate_test() {
     custom_params.election_timeout_lower_bound_ = 0;
     custom_params.election_timeout_upper_bound_ = 1000;
     custom_params.heart_beat_interval_ = 500;
-    CHK_Z( launch_servers( pkgs, &custom_params ) );
-    CHK_Z( make_group( pkgs ) );
+    CHK_Z( ASYNC_AWAIT( launch_servers( pkgs, &custom_params ) ) );
+    CHK_Z( ASYNC_AWAIT( make_group( pkgs ) ) );
 
     // Set the priority of S2 to 10.
-    CHK_EQ( raft_server::PrioritySetResult::SET, s1.raftServer->set_priority(2, 10) );
+    CHK_EQ( raft_server::PrioritySetResult::SET, ASYNC_AWAIT( s1.raftServer->set_priority(2, 10) ) );
     // Send priority change reqs.
     s1.fNet->execReqResp();
     // Send reqs again for commit.
@@ -707,7 +708,7 @@ int leadership_takeover_offline_candidate_test() {
     CHK_Z( wait_for_sm_exec(pkgs, COMMIT_TIMEOUT_SEC) );
 
     // Set the priority of S3 to 5.
-    CHK_EQ( raft_server::PrioritySetResult::SET, s1.raftServer->set_priority(3, 5) );
+    CHK_EQ( raft_server::PrioritySetResult::SET, ASYNC_AWAIT( s1.raftServer->set_priority(3, 5) ) );
     // Send priority change reqs.
     s1.fNet->execReqResp();
     // Send reqs again for commit.
@@ -778,16 +779,16 @@ int leadership_takeover_offline_candidate_test() {
 
     print_stats(pkgs);
 
-    s1.raftServer->shutdown();
-    s2.raftServer->shutdown();
-    s3.raftServer->shutdown();
+    ASYNC_AWAIT(s1.raftServer->shutdown());
+    ASYNC_AWAIT(s2.raftServer->shutdown());
+    ASYNC_AWAIT(s3.raftServer->shutdown());
 
     f_base->destroy();
 
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int temporary_leader_test() {
+AsyncTask<int> temporary_leader_test() {
     reset_log_files();
     ptr<FakeNetworkBase> f_base = cs_new<FakeNetworkBase>();
 
@@ -804,18 +805,18 @@ int temporary_leader_test() {
     custom_params.election_timeout_lower_bound_ = 0;
     custom_params.election_timeout_upper_bound_ = 1000;
     custom_params.heart_beat_interval_ = 10;
-    CHK_Z( launch_servers( pkgs, &custom_params ) );
-    CHK_Z( make_group( pkgs ) );
+    CHK_Z( ASYNC_AWAIT( launch_servers( pkgs, &custom_params ) ) );
+    CHK_Z( ASYNC_AWAIT( make_group( pkgs ) ) );
 
     for (auto& entry: pkgs) {
         RaftPkg* pp = entry;
         raft_params param = pp->raftServer->get_current_params();
         param.return_method_ = raft_params::async_handler;
-        pp->raftServer->update_params(param);
+        ASYNC_AWAIT(pp->raftServer->update_params(param));
     }
 
     // Set the priority of S3 to 0.
-    CHK_EQ( raft_server::PrioritySetResult::SET, s1.raftServer->set_priority(3, 0) );
+    CHK_EQ( raft_server::PrioritySetResult::SET, ASYNC_AWAIT( s1.raftServer->set_priority(3, 0) ) );
     // Send priority change reqs.
     s1.fNet->execReqResp();
     // Send reqs again for commit.
@@ -833,8 +834,9 @@ int temporary_leader_test() {
         std::string test_msg = "test" + std::to_string(ii);
         ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
         msg->put(test_msg);
+        std::vector< ptr<buffer> > __ae_logs{msg};
         ptr< cmd_result< ptr<buffer> > > ret =
-            s1.raftServer->append_entries_ext( {msg} );
+            ASYNC_AWAIT(s1.raftServer->append_entries_ext(__ae_logs));
 
         CHK_TRUE( ret->get_accepted() );
 
@@ -903,13 +905,13 @@ int temporary_leader_test() {
 
     print_stats(pkgs);
 
-    s1.raftServer->shutdown();
-    s2.raftServer->shutdown();
-    s3.raftServer->shutdown();
+    ASYNC_AWAIT(s1.raftServer->shutdown());
+    ASYNC_AWAIT(s2.raftServer->shutdown());
+    ASYNC_AWAIT(s3.raftServer->shutdown());
 
     f_base->destroy();
 
-    return 0;
+    ASYNC_RETURN(0);
 }
 
 }  // namespace leader_election_test;

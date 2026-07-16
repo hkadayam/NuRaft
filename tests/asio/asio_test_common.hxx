@@ -2,7 +2,7 @@
 
 #include "raft_package_asio.hxx"
 
-inline int launch_servers(const std::vector<RaftAsioPkg*>& pkgs,
+inline AsyncTask<int> launch_servers(const std::vector<RaftAsioPkg*>& pkgs,
                           bool enable_ssl,
                           bool use_global_asio = false,
                           bool use_bg_snapshot_io = true,
@@ -21,16 +21,16 @@ inline int launch_servers(const std::vector<RaftAsioPkg*>& pkgs,
         if (streaming_mode_gap > 0) {
             raft_params param = pp->raftServer->get_current_params();
             param.max_log_gap_in_stream_ = streaming_mode_gap;
-            pp->raftServer->update_params(param);
+            ASYNC_AWAIT(pp->raftServer->update_params(param));
         }
     }
 
     // Wait longer than upper timeout.
     TestSuite::sleep_ms(initial_sleep_time_ms);
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-inline int make_group(const std::vector<RaftAsioPkg*>& pkgs) {
+inline AsyncTask<int> make_group(const std::vector<RaftAsioPkg*>& pkgs) {
     size_t num_srvs = pkgs.size();
     CHK_GT(num_srvs, 0);
 
@@ -40,12 +40,12 @@ inline int make_group(const std::vector<RaftAsioPkg*>& pkgs) {
         RaftAsioPkg* ff = pkgs[ii];
 
         // Add to leader.
-        leader->raftServer->add_srv( *(ff->getTestMgr()->get_srv_config()) );
+        ASYNC_AWAIT( leader->raftServer->add_srv( *(ff->getTestMgr()->get_srv_config()) ) );
 
         // Wait longer than upper timeout.
         TestSuite::sleep_sec(1);
     }
-    return 0;
+    ASYNC_RETURN(0);
 }
 
 inline void async_handler(std::list<ulong>* idx_list,

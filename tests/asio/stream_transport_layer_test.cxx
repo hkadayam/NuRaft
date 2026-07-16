@@ -146,7 +146,7 @@ public:
         , port_(port)
     {}
 
-    void stop_server() {
+    AsyncTask<void> stop_server() {
         if (my_listener_) {
             my_listener_->stop();
             my_listener_->shutdown();
@@ -163,8 +163,9 @@ public:
         }
 
         if (my_msg_handler_) {
-            my_msg_handler_->shutdown();
+            ASYNC_AWAIT(my_msg_handler_->shutdown());
         }
+        ASYNC_RETURN_VOID;
     }
 
     void init_server() {
@@ -295,7 +296,7 @@ public:
     ptr<rpc_client> client_;
 };
 
-int stream_server_happy_path_test() {
+AsyncTask<int> stream_server_happy_path_test() {
     stream_stat.reset();
 
     stream_server s(1, 20010);
@@ -313,13 +314,13 @@ int stream_server_happy_path_test() {
 
     // stop
     client.stop();
-    s.stop_server();
+    ASYNC_AWAIT(s.stop_server());
     TestSuite::sleep_sec(1, "shutting down");
     SimpleLogger::shutdown();
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int client_send_to_wrong_endpoint_test() {
+AsyncTask<int> client_send_to_wrong_endpoint_test() {
     stream_stat.reset();
 
     stream_server s(1, 20010);
@@ -337,13 +338,13 @@ int client_send_to_wrong_endpoint_test() {
 
     // stop
     client.stop();
-    s.stop_server();
+    ASYNC_AWAIT(s.stop_server());
     TestSuite::sleep_sec(1, "shutting down");
     SimpleLogger::shutdown();
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int client_close_after_sending_test() {
+AsyncTask<int> client_close_after_sending_test() {
     stream_stat.reset();
 
     stream_server s(1, 20010);
@@ -365,13 +366,13 @@ int client_close_after_sending_test() {
     CHK_FALSE(stream_stat.reqs_out_of_order_.load());
 
     // stop
-    s.stop_server();
+    ASYNC_AWAIT(s.stop_server());
     TestSuite::sleep_sec(1, "shutting down");
     SimpleLogger::shutdown();
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int server_timeout_test() {
+AsyncTask<int> server_timeout_test() {
     stream_stat.reset();
 
     stream_server s(1, 20010);
@@ -383,7 +384,7 @@ int server_timeout_test() {
     stream_stat.wait_for_receiving_requests();
     
     // shutdown
-    s.stop_server();
+    ASYNC_AWAIT(s.stop_server());
 
     // check req if finish
     CHK_Z(stream_stat.wait_for_responses());
@@ -395,10 +396,10 @@ int server_timeout_test() {
     client.stop();
     TestSuite::sleep_sec(1, "shutting down");
     SimpleLogger::shutdown();
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int server_close_after_sending_test() {
+AsyncTask<int> server_close_after_sending_test() {
     stream_stat.reset();
 
     stream_server* s = new stream_server(1, 20010);
@@ -410,7 +411,7 @@ int server_close_after_sending_test() {
     stream_stat.wait_for_receiving_requests();
     
     // shutdown
-    s->stop_server();
+    ASYNC_AWAIT(s->stop_server());
     TestSuite::sleep_sec(1, "server shutting down");
     delete s;
 
@@ -424,7 +425,7 @@ int server_close_after_sending_test() {
     client.stop();
     TestSuite::sleep_sec(1, "client shutting down");
     SimpleLogger::shutdown();
-    return 0;
+    ASYNC_RETURN(0);
 }
 };
 

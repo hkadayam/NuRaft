@@ -85,7 +85,7 @@ void add_server(const std::string& cmd,
 
     std::string endpoint_to_add = tokens[2];
     srv_config srv_conf_to_add( server_id_to_add, endpoint_to_add );
-    ptr<raft_result> ret = stuff.raft_instance_->add_srv(srv_conf_to_add);
+    ptr<raft_result> ret = SYNC_BRIDGE(stuff.raft_instance_->add_srv(srv_conf_to_add));
     if (!ret->get_accepted()) {
         std::cout << "failed to add server: "
                   << ret->get_result_code() << std::endl;

@@ -81,17 +81,33 @@ raft_server::raft_server(context* ctx, const init_options& opt)
     , sched_snp_creation_result_(nullptr)
     , ctx_(ctx)
     , scheduler_(ctx->scheduler_)
-    , election_exec_(std::bind(&raft_server::handle_election_timeout, this))
+    // `handle_election_timeout` is `AsyncTask<void>` after the coro cascade; timer_task<void>::executor is
+    // `std::function<void()>` — a plain-return callback invoked directly from the timer thread.  Binding the
+    // coroutine method directly discards the returned lazy Task and the coroutine body never runs (electron
+    // never fires).  Dispatch the coroutine onto this raft_server's main_executor_ via ASYNC_INVOKE, matching
+    // the pattern used by resp_handler_ / ex_resp_handler_ below.  main_executor_ is read at call time; it's
+    // set in the ctor body before start_server() ever schedules the election timer.
+    , election_exec_(
+        [this]() {
+            ASYNC_INVOKE(
+                main_executor_,
+                [this]() mutable -> AsyncTask<void> {
+                    ASYNC_AWAIT(handle_election_timeout());
+                }
+            );
+        } )
     , election_task_(nullptr)
     , role_(srv_role::follower)
-    , state_(ctx->state_mgr_->read_state())
+    // state_mgr's read_state/load_config are AsyncTask virtuals — loaded in start_server() via ASYNC_AWAIT so the
+    // ctor stays a pure sync C++ op. Members default-init to null here.
+    , state_(nullptr)
     , log_store_(ctx->state_mgr_->load_log_store())
     , state_machine_(ctx->state_machine_)
     , et_cnt_receiving_snapshot_(0)
     , first_snapshot_distance_(0)
     , l_(ctx->logger_)
     , stale_config_(nullptr)
-    , config_(ctx->state_mgr_->load_config())
+    , config_(nullptr)
     , uncommitted_config_(nullptr)
     , srv_to_join_(nullptr)
     , srv_to_join_snp_retry_required_(false)
@@ -176,6 +192,32 @@ raft_server::raft_server(context* ctx, const init_options& opt)
     precommit_index_ = log_store_->next_slot() - 1;
     lagging_sm_target_index_ = log_store_->next_slot() - 1;
 
+    // state_ / config_ / peers_ / logging are populated by start_server() — they need the state_mgr's async
+    // read_state / load_config which the ctor can't co_await.
+
+    if (opt.start_server_in_constructor_) {
+        // Ctor can't co_await; schedule start_server on main_executor_ so callers who set
+        // start_server_in_constructor_ still get the legacy inline-start semantics.  Callers that need to
+        // co_await start completion should leave start_server_in_constructor_=false (the default) and
+        // co_await start_server() explicitly.
+        ASYNC_INVOKE(
+            main_executor_,
+            [this, skip = opt.skip_initial_election_timeout_]() -> AsyncTask<void> {
+                ASYNC_AWAIT(start_server(skip));
+            }
+        );
+    }
+}
+
+AsyncTask<void> raft_server::start_server(bool skip_initial_election_timeout)
+{
+    ptr<raft_params> params = ctx_->get_params();
+    sm_commit_notifier_target_idx_ = 0;
+    sm_commit_notifier_notified_idx_ = 0;
+
+    // Load persistent state and cluster config via the state_mgr's coroutine API.  Ctor stayed sync C++;
+    // this async init runs here so a reactor thread can drive it without a blocking bridge.
+    state_ = ASYNC_AWAIT(ctx_->state_mgr_->read_state());
     if (!state_) {
         state_ = cs_new<srv_state>();
         state_->set_term(0);
@@ -183,6 +225,7 @@ raft_server::raft_server(context* ctx, const init_options& opt)
     }
     vote_init_timer_term_ = state_->get_term();
 
+    config_ = ASYNC_AWAIT(ctx_->state_mgr_->load_config());
     ptr<cluster_config> c_conf = get_config();
     std::stringstream init_msg;
     init_msg << "   === INIT RAFT SERVER ===\n"
@@ -251,26 +294,6 @@ raft_server::raft_server(context* ctx, const init_options& opt)
                   << std::endl;
     peer_info_msg << "num peers: " << peers_.size() << std::endl;
     p_in("%s", peer_info_msg.str().c_str());
-
-    if (opt.start_server_in_constructor_) {
-        // Ctor can't co_await; schedule start_server on main_executor_ so callers who set
-        // start_server_in_constructor_ still get the legacy inline-start semantics.  Callers that need to
-        // co_await start completion should leave start_server_in_constructor_=false (the default) and
-        // co_await start_server() explicitly.
-        ASYNC_INVOKE(
-            main_executor_,
-            [this, skip = opt.skip_initial_election_timeout_]() -> AsyncTask<void> {
-                ASYNC_AWAIT(start_server(skip));
-            }
-        );
-    }
-}
-
-AsyncTask<void> raft_server::start_server(bool skip_initial_election_timeout)
-{
-    ptr<raft_params> params = ctx_->get_params();
-    sm_commit_notifier_target_idx_ = 0;
-    sm_commit_notifier_notified_idx_ = 0;
 
     /**
      * I found this implementation is also a victim of bug
@@ -880,7 +903,7 @@ raft_server::process_req(req_msg& req,
         resp = ASYNC_AWAIT(handle_vote_req(req));
 
     } else if (req.get_type() == msg_type::pre_vote_request) {
-        resp = handle_prevote_req(req);
+        resp = ASYNC_AWAIT(handle_prevote_req(req));
 
     } else if (req.get_type() == msg_type::ping_request) {
         p_in("got ping from %d", req.get_src());
@@ -2062,8 +2085,7 @@ AsyncTask<ulong> raft_server::store_log_entry(ptr<log_entry>& entry, ulong index
 CbReturnCode raft_server::invoke_callback( cb_func::Type type,
                                            cb_func::Param* param )
 {
-    CbReturnCode rc = ctx_->cb_func_.call(type, param);
-    return rc;
+    return ctx_->cb_func_.call(type, param);
 }
 
 AsyncTask<void> raft_server::set_inc_term_func(srv_state::inc_term_func func) {

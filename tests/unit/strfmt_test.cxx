@@ -27,7 +27,7 @@ using namespace nuraft;
 
 namespace strfmt_test {
 
-int strfmt_basic_test() {
+AsyncTask<int> strfmt_basic_test() {
 
     CHK_EQ( std::string( "number 10" ),
             std::string( strfmt<20>("number %d").fmt(10) ) );
@@ -36,7 +36,7 @@ int strfmt_basic_test() {
     CHK_EQ( std::string( "100-20=80" ),
             std::string( strfmt<30>("%d-%d=%d").fmt(100, 20, 80) ) );
 
-    return 0;
+    ASYNC_RETURN(0);
 }
 
 }  // namespace strfmt_test;

@@ -298,8 +298,9 @@ AsyncTask<void> raft_server::handle_election_timeout() {
         }
 
         ulong last_log_term = 0;
-        if (log_store_ && log_store_->last_entry()) {
-            last_log_term = log_store_->last_entry()->get_term();
+        if (log_store_) {
+            ptr<log_entry> le = ASYNC_AWAIT(log_store_->last_entry());
+            if (le) { last_log_term = le->get_term(); }
         }
 
         ulong state_term = state_->get_term();

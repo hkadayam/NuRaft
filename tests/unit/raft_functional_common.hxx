@@ -75,30 +75,32 @@ public:
         ASYNC_RETURN(ret);
     }
 
-    void commit_config(const ulong log_idx, ptr<cluster_config>& new_conf) {
+    AsyncTask<void> commit_config(const ulong log_idx, ptr<cluster_config>& new_conf) {
         lastCommittedConfigIdx = log_idx;
+        ASYNC_RETURN_VOID;
     }
 
-    ptr<buffer> pre_commit(const ulong log_idx, buffer& data) {
+    AsyncTask<ptr<buffer>> pre_commit(const ulong log_idx, buffer& data) {
         std::lock_guard<std::mutex> ll(dataLock);
         preCommits[log_idx] = buffer::copy(data);
 
         ptr<buffer> ret = buffer::alloc(sizeof(ulong));
         buffer_serializer bs(ret);
         bs.put_u64(log_idx);
-        return ret;
+        ASYNC_RETURN(ret);
     }
 
-    void rollback(const ulong log_idx, buffer& data) {
+    AsyncTask<void> rollback(const ulong log_idx, buffer& data) {
         std::lock_guard<std::mutex> ll(dataLock);
         rollbacks.push_back(log_idx);
+        ASYNC_RETURN_VOID;
     }
 
-    void save_logical_snp_obj(snapshot& s,
-                              ulong& obj_id,
-                              buffer& data,
-                              bool is_first_obj,
-                              bool is_last_obj)
+    AsyncTask<void> save_logical_snp_obj(snapshot& s,
+                                         ulong& obj_id,
+                                         buffer& data,
+                                         bool is_first_obj,
+                                         bool is_last_obj)
     {
         if (snpDelayMs) {
             TestSuite::sleep_ms(snpDelayMs);
@@ -108,7 +110,7 @@ public:
             // Special object containing metadata.
             // Request next object.
             obj_id++;
-            return;
+            ASYNC_RETURN_VOID;
         }
 
         if (data.size() == sizeof(ulong)) {
@@ -116,7 +118,7 @@ public:
             // Nothing to do for state machine.
             // Request next object.
             obj_id++;
-            return;
+            ASYNC_RETURN_VOID;
         }
 
         buffer_serializer bs(data);
@@ -137,21 +139,22 @@ public:
 
         // Request next object.
         obj_id++;
+        ASYNC_RETURN_VOID;
     }
 
-    bool apply_snapshot(snapshot& s) {
+    AsyncTask<bool> apply_snapshot(snapshot& s) {
         std::lock_guard<std::mutex> ll(lastSnapshotLock);
         // NOTE: We only handle logical snapshot.
         ptr<buffer> snp_buf = s.serialize();
         lastSnapshot = snapshot::deserialize(*snp_buf);
-        return true;
+        ASYNC_RETURN(true);
     }
 
-    int read_logical_snp_obj(snapshot& s,
-                             void*& user_snp_ctx,
-                             ulong obj_id,
-                             ptr<buffer>& data_out,
-                             bool& is_last_obj)
+    AsyncTask<int> read_logical_snp_obj(snapshot& s,
+                                        void*& user_snp_ctx,
+                                        ulong obj_id,
+                                        ptr<buffer>& data_out,
+                                        bool& is_last_obj)
     {
         if (!user_snp_ctx) {
             // Create a dummy context with a magic number.
@@ -165,7 +168,7 @@ public:
 
         if (targetSnpReadFailures > 0) {
             targetSnpReadFailures--;
-            return -1;
+            ASYNC_RETURN(-1);
         }
 
         if (obj_id == 0) {
@@ -187,7 +190,7 @@ public:
                 // It means that no data in the state machine.
                 is_last_obj = true;
             }
-            return 0;
+            ASYNC_RETURN(0);
         }
 
         // Otherwise:
@@ -213,7 +216,7 @@ public:
             is_last_obj = true;
         }
 
-        return 0;
+        ASYNC_RETURN(0);
     }
 
     void free_user_snp_ctx(void*& user_snp_ctx) {
@@ -441,19 +444,21 @@ public:
     }
     ~TestMgr() {}
 
-    ptr<cluster_config> load_config() {
-        return savedConfig;
+    AsyncTask<ptr<cluster_config>> load_config() {
+        ASYNC_RETURN(savedConfig);
     }
-    void save_config(const cluster_config& config) {
+    AsyncTask<void> save_config(const cluster_config& config) {
         ptr<buffer> buf = config.serialize();
         savedConfig = cluster_config::deserialize(*buf);
+        ASYNC_RETURN_VOID;
     }
-    void save_state(const srv_state& state) {
+    AsyncTask<void> save_state(const srv_state& state) {
         ptr<buffer> buf = state.serialize();
         savedState = srv_state::deserialize(*buf);
+        ASYNC_RETURN_VOID;
     }
-    ptr<srv_state> read_state() {
-        return savedState;
+    AsyncTask<ptr<srv_state>> read_state() {
+        ASYNC_RETURN(savedState);
     }
     ptr<log_store> load_log_store() {
         return curLogStore;

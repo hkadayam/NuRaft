@@ -40,30 +40,32 @@ public:
 
     ~inmem_state_mgr() {}
 
-    ptr<cluster_config> load_config() {
+    AsyncTask<ptr<cluster_config>> load_config() {
         // Just return in-memory data in this example.
         // May require reading from disk here, if it has been written to disk.
-        return saved_config_;
+        ASYNC_RETURN(saved_config_);
     }
 
-    void save_config(const cluster_config& config) {
+    AsyncTask<void> save_config(const cluster_config& config) {
         // Just keep in memory in this example.
         // Need to write to disk here, if want to make it durable.
         ptr<buffer> buf = config.serialize();
         saved_config_ = cluster_config::deserialize(*buf);
+        ASYNC_RETURN_VOID;
     }
 
-    void save_state(const srv_state& state) {
+    AsyncTask<void> save_state(const srv_state& state) {
         // Just keep in memory in this example.
         // Need to write to disk here, if want to make it durable.
         ptr<buffer> buf = state.serialize();
         saved_state_ = srv_state::deserialize(*buf);
+        ASYNC_RETURN_VOID;
     }
 
-    ptr<srv_state> read_state() {
+    AsyncTask<ptr<srv_state>> read_state() {
         // Just return in-memory data in this example.
         // May require reading from disk here, if it has been written to disk.
-        return saved_state_;
+        ASYNC_RETURN(saved_state_);
     }
 
     ptr<log_store> load_log_store() {

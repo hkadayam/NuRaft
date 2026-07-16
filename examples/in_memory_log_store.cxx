@@ -71,7 +71,7 @@ ulong inmem_log_store::start_index() const {
     return start_idx_;
 }
 
-ptr<log_entry> inmem_log_store::last_entry() const {
+AsyncTask<ptr<log_entry>> inmem_log_store::last_entry() const {
     ulong next_idx = next_slot();
     std::lock_guard<std::mutex> l(logs_lock_);
     auto entry = logs_.find( next_idx - 1 );
@@ -79,10 +79,10 @@ ptr<log_entry> inmem_log_store::last_entry() const {
         entry = logs_.find(0);
     }
 
-    return make_clone(entry->second);
+    ASYNC_RETURN(make_clone(entry->second));
 }
 
-ulong inmem_log_store::append(ptr<log_entry>& entry) {
+AsyncTask<ulong> inmem_log_store::append(ptr<log_entry>& entry) {
     ptr<log_entry> clone = make_clone(entry);
 
     std::lock_guard<std::mutex> l(logs_lock_);
@@ -95,10 +95,10 @@ ulong inmem_log_store::append(ptr<log_entry>& entry) {
         disk_emul_ea_.invoke();
     }
 
-    return idx;
+    ASYNC_RETURN(idx);
 }
 
-void inmem_log_store::write_at(ulong index, ptr<log_entry>& entry) {
+AsyncTask<void> inmem_log_store::write_at(ulong index, ptr<log_entry>& entry) {
     ptr<log_entry> clone = make_clone(entry);
 
     // Discard all logs equal to or greater than `index.
@@ -124,9 +124,10 @@ void inmem_log_store::write_at(ulong index, ptr<log_entry>& entry) {
         }
         disk_emul_ea_.invoke();
     }
+    ASYNC_RETURN_VOID;
 }
 
-ptr< std::vector< ptr<log_entry> > >
+AsyncTask<ptr<std::vector<ptr<log_entry>>>>
     inmem_log_store::log_entries(ulong start, ulong end)
 {
     ptr< std::vector< ptr<log_entry> > > ret =
@@ -146,10 +147,10 @@ ptr< std::vector< ptr<log_entry> > >
         }
         (*ret)[cc++] = make_clone(src);
     }
-    return ret;
+    ASYNC_RETURN(ret);
 }
 
-ptr<std::vector<ptr<log_entry>>>
+AsyncTask<ptr<std::vector<ptr<log_entry>>>>
     inmem_log_store::log_entries_ext(ulong start,
                                      ulong end,
                                      int64 batch_size_hint_in_bytes)
@@ -158,7 +159,7 @@ ptr<std::vector<ptr<log_entry>>>
         cs_new< std::vector< ptr<log_entry> > >();
 
     if (batch_size_hint_in_bytes < 0) {
-        return ret;
+        ASYNC_RETURN(ret);
     }
 
     size_t accum_size = 0;
@@ -177,10 +178,10 @@ ptr<std::vector<ptr<log_entry>>>
         if (batch_size_hint_in_bytes &&
             accum_size >= (ulong)batch_size_hint_in_bytes) break;
     }
-    return ret;
+    ASYNC_RETURN(ret);
 }
 
-ptr<log_entry> inmem_log_store::entry_at(ulong index) {
+AsyncTask<ptr<log_entry>> inmem_log_store::entry_at(ulong index) {
     ptr<log_entry> src = nullptr;
     {   std::lock_guard<std::mutex> l(logs_lock_);
         auto entry = logs_.find(index);
@@ -189,10 +190,10 @@ ptr<log_entry> inmem_log_store::entry_at(ulong index) {
         }
         src = entry->second;
     }
-    return make_clone(src);
+    ASYNC_RETURN(make_clone(src));
 }
 
-ulong inmem_log_store::term_at(ulong index) {
+AsyncTask<ulong> inmem_log_store::term_at(ulong index) {
     ulong term = 0;
     {   std::lock_guard<std::mutex> l(logs_lock_);
         auto entry = logs_.find(index);
@@ -201,7 +202,7 @@ ulong inmem_log_store::term_at(ulong index) {
         }
         term = entry->second->get_term();
     }
-    return term;
+    ASYNC_RETURN(term);
 }
 
 // Per-entry on-disk encoding: [u64 term][u8 val_type][raw payload bytes]. The buffer's internal layout is
@@ -225,7 +226,7 @@ static ptr<log_entry> decode_log_entry(buffer& buf) {
     return cs_new<log_entry>(term, data, t);
 }
 
-ptr<buffer> inmem_log_store::pack(ulong index, int32 cnt) {
+AsyncTask<ptr<buffer>> inmem_log_store::pack(ulong index, int32 cnt) {
     std::vector< ptr<buffer> > logs;
 
     size_t size_total = 0;
@@ -252,10 +253,10 @@ ptr<buffer> inmem_log_store::pack(ulong index, int32 cnt) {
         buf_out->put((int32)bb->size());
         buf_out->put(*bb);
     }
-    return buf_out;
+    ASYNC_RETURN(buf_out);
 }
 
-void inmem_log_store::apply_pack(ulong index, buffer& pack) {
+AsyncTask<void> inmem_log_store::apply_pack(ulong index, buffer& pack) {
     pack.pos(0);
     int32 num_logs = pack.get_int();
 
@@ -280,9 +281,10 @@ void inmem_log_store::apply_pack(ulong index, buffer& pack) {
             start_idx_ = 1;
         }
     }
+    ASYNC_RETURN_VOID;
 }
 
-bool inmem_log_store::compact(ulong last_log_index) {
+AsyncTask<bool> inmem_log_store::compact(ulong last_log_index) {
     std::lock_guard<std::mutex> l(logs_lock_);
     for (ulong ii = start_idx_; ii <= last_log_index; ++ii) {
         auto entry = logs_.find(ii);
@@ -297,12 +299,12 @@ bool inmem_log_store::compact(ulong last_log_index) {
     if (start_idx_ <= last_log_index) {
         start_idx_ = last_log_index + 1;
     }
-    return true;
+    ASYNC_RETURN(true);
 }
 
-bool inmem_log_store::flush() {
+AsyncTask<bool> inmem_log_store::flush() {
     disk_emul_last_durable_index_ = next_slot() - 1;
-    return true;
+    ASYNC_RETURN(true);
 }
 
 void inmem_log_store::close() {}

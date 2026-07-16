@@ -83,8 +83,10 @@ class NuRaftConan(ConanFile):
         # folly is only needed for the coroutine API surface (async mode).  Sync builds get their small-vector
         # from boost::container (boost_asio path) or fall back to std::vector, and use EventAwaiter/std::thread
         # from the sync branch of async_compat.hxx — no folly link/header dep.
+        # Pin to the same folly HomeStore consumers use so transitive deps (boost, libunwind, glog) resolve
+        # to a single graph-wide version.
         if self.options.coro_mode:
-            self.requires("folly/[>=2024.0.0]", transitive_headers=True)
+            self.requires("folly/2026.07.13.00", transitive_headers=True)
 
     def _computeCommitHash(self):
         hash_file = os.path.join(self.recipe_folder, "COMMIT_HASH")

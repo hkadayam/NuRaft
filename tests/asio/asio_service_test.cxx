@@ -44,7 +44,7 @@ static bool flag_bg_snapshot_io = false;
 
 namespace asio_service_test {
 
-int make_group_test() {
+AsyncTask<int> make_group_test() {
     reset_log_files();
 
     std::string s1_addr = "localhost:20010";
@@ -57,10 +57,10 @@ int make_group_test() {
     std::vector<RaftAsioPkg*> pkgs = {&s1, &s2, &s3};
 
     _msg("launching asio-raft servers\n");
-    CHK_Z( launch_servers(pkgs, false) );
+    CHK_Z( ASYNC_AWAIT( launch_servers(pkgs, false) ) );
 
     _msg("organizing raft group\n");
-    CHK_Z( make_group(pkgs) );
+    CHK_Z( ASYNC_AWAIT( make_group(pkgs) ) );
 
     CHK_TRUE( s1.raftServer->is_leader() );
     CHK_EQ(1, s1.raftServer->get_leader());
@@ -70,15 +70,15 @@ int make_group_test() {
     // Sleep a while and check peer info.
     for (auto& entry: {s2, s3}) {
         // Non leader should not accept this API.
-        raft_server::peer_info pi = entry.raftServer->get_peer_info(1);
+        raft_server::peer_info pi = ASYNC_AWAIT(entry.raftServer->get_peer_info(1));
         CHK_EQ(-1, pi.id_);
 
-        std::vector<raft_server::peer_info> v_pi = entry.raftServer->get_peer_info_all();
+        std::vector<raft_server::peer_info> v_pi = ASYNC_AWAIT(entry.raftServer->get_peer_info_all());
         CHK_Z(v_pi.size());
     }
 
     for (auto srv_id: {2, 3}) {
-        raft_server::peer_info pi = s1.raftServer->get_peer_info(srv_id);
+        raft_server::peer_info pi = ASYNC_AWAIT(s1.raftServer->get_peer_info(srv_id));
         uint64_t last_log_idx = s1.raftServer->get_last_log_idx();
         CHK_EQ(srv_id, pi.id_);
         CHK_EQ(last_log_idx, pi.last_log_idx_);
@@ -91,7 +91,7 @@ int make_group_test() {
     // Sleep a while and get all info.
     TestSuite::sleep_ms(10);
 
-    std::vector<raft_server::peer_info> v_pi = s1.raftServer->get_peer_info_all();
+    std::vector<raft_server::peer_info> v_pi = ASYNC_AWAIT(s1.raftServer->get_peer_info_all());
     CHK_GT(v_pi.size(), 0);
     for (raft_server::peer_info& pi: v_pi) {
         uint64_t last_log_idx = s1.raftServer->get_last_log_idx();
@@ -102,16 +102,16 @@ int make_group_test() {
            << std::endl;
     }
 
-    s1.raftServer->shutdown();
-    s2.raftServer->shutdown();
-    s3.raftServer->shutdown();
+    ASYNC_AWAIT(s1.raftServer->shutdown());
+    ASYNC_AWAIT(s2.raftServer->shutdown());
+    ASYNC_AWAIT(s3.raftServer->shutdown());
     TestSuite::sleep_sec(1, "shutting down");
 
     SimpleLogger::shutdown();
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int become_follower_test() {
+AsyncTask<int> become_follower_test() {
     reset_log_files();
 
     std::string s1_addr = "localhost:20010";
@@ -134,10 +134,10 @@ int become_follower_test() {
         }
         return cb_func::ReturnCode::Ok;
     };
-    CHK_Z( launch_servers(pkgs, false, false, true, i_opt) );
+    CHK_Z( ASYNC_AWAIT( launch_servers(pkgs, false, false, true, i_opt) ) );
 
     _msg("organizing raft group\n");
-    CHK_Z( make_group(pkgs) );
+    CHK_Z( ASYNC_AWAIT( make_group(pkgs) ) );
 
     CHK_TRUE( s1.raftServer->is_leader() );
     CHK_EQ(1, s1.raftServer->get_leader());
@@ -154,16 +154,16 @@ int become_follower_test() {
     for (auto& entry: pkgs) {
         raft_params param = entry->raftServer->get_current_params();
         param.use_new_joiner_type_ = true;
-        entry->raftServer->update_params(param);
+        ASYNC_AWAIT(entry->raftServer->update_params(param));
     }
 
     // Launch S4 and add it to S1.
     std::string s4_addr = "localhost:20040";
     RaftAsioPkg s4(4, s4_addr);
     pkgs.push_back(&s4);
-    CHK_Z( launch_servers({&s4}, false, false, true, i_opt) );
+    CHK_Z( ASYNC_AWAIT( launch_servers({&s4}, false, false, true, i_opt) ) );
 
-    s1.raftServer->add_srv( *(s4.getTestMgr()->get_srv_config()) );
+    ASYNC_AWAIT(s1.raftServer->add_srv( *(s4.getTestMgr()->get_srv_config()) ));
     // Wait longer than upper timeout.
     TestSuite::sleep_sec(1);
 
@@ -174,17 +174,17 @@ int become_follower_test() {
         _msg("server %d got become_follower callback\n", entry);
     }
 
-    s1.raftServer->shutdown();
-    s2.raftServer->shutdown();
-    s3.raftServer->shutdown();
-    s4.raftServer->shutdown();
+    ASYNC_AWAIT(s1.raftServer->shutdown());
+    ASYNC_AWAIT(s2.raftServer->shutdown());
+    ASYNC_AWAIT(s3.raftServer->shutdown());
+    ASYNC_AWAIT(s4.raftServer->shutdown());
     TestSuite::sleep_sec(1, "shutting down");
 
     SimpleLogger::shutdown();
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int leader_election_test(bool crc_on_entire_message) {
+AsyncTask<int> leader_election_test(bool crc_on_entire_message) {
     reset_log_files();
 
     std::string s1_addr = "tcp://localhost:20010";
@@ -200,18 +200,18 @@ int leader_election_test(bool crc_on_entire_message) {
     }
 
     _msg("launching asio-raft servers\n");
-    CHK_Z( launch_servers(pkgs, false) );
+    CHK_Z( ASYNC_AWAIT( launch_servers(pkgs, false) ) );
 
     _msg("organizing raft group\n");
-    CHK_Z( make_group(pkgs) );
+    CHK_Z( ASYNC_AWAIT( make_group(pkgs) ) );
 
     CHK_TRUE( s1->raftServer->is_leader() );
     CHK_EQ(1, s1->raftServer->get_leader());
     CHK_EQ(1, s2->raftServer->get_leader());
     CHK_EQ(1, s3->raftServer->get_leader());
 
-    s1->raftServer->shutdown();
-    s1->stopAsio();
+    ASYNC_AWAIT(s1->raftServer->shutdown());
+    ASYNC_AWAIT(s1->stopAsio());
     delete s1;
     TestSuite::sleep_sec(2, "leader election is happening");
 
@@ -241,23 +241,23 @@ int leader_election_test(bool crc_on_entire_message) {
     CHK_EQ(cur_leader, s2->raftServer->get_leader());
     CHK_EQ(cur_leader, s3->raftServer->get_leader());
 
-    s1->raftServer->shutdown();
-    s2->raftServer->shutdown();
-    s3->raftServer->shutdown();
+    ASYNC_AWAIT(s1->raftServer->shutdown());
+    ASYNC_AWAIT(s2->raftServer->shutdown());
+    ASYNC_AWAIT(s3->raftServer->shutdown());
     TestSuite::sleep_sec(1, "shutting down");
 
-    s1->stopAsio();
-    s2->stopAsio();
-    s3->stopAsio();
+    ASYNC_AWAIT(s1->stopAsio());
+    ASYNC_AWAIT(s2->stopAsio());
+    ASYNC_AWAIT(s3->stopAsio());
     delete s1;
     delete s2;
     delete s3;
 
     SimpleLogger::shutdown();
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int ssl_test() {
+AsyncTask<int> ssl_test() {
     reset_log_files();
 
     std::string s1_addr = "localhost:20010";
@@ -270,30 +270,30 @@ int ssl_test() {
     std::vector<RaftAsioPkg*> pkgs = {&s1, &s2, &s3};
 
     _msg("launching asio-raft servers with SSL\n");
-    CHK_Z( launch_servers(pkgs, true) );
+    CHK_Z( ASYNC_AWAIT( launch_servers(pkgs, true) ) );
 
     _msg("organizing raft group\n");
-    CHK_Z( make_group(pkgs) );
+    CHK_Z( ASYNC_AWAIT( make_group(pkgs) ) );
 
     CHK_TRUE( s1.raftServer->is_leader() );
     CHK_EQ(1, s1.raftServer->get_leader());
     CHK_EQ(1, s2.raftServer->get_leader());
     CHK_EQ(1, s3.raftServer->get_leader());
 
-    s1.raftServer->shutdown();
-    s2.raftServer->shutdown();
-    s3.raftServer->shutdown();
+    ASYNC_AWAIT(s1.raftServer->shutdown());
+    ASYNC_AWAIT(s2.raftServer->shutdown());
+    ASYNC_AWAIT(s3.raftServer->shutdown());
     TestSuite::sleep_sec(1, "shutting down");
 
-    s1.stopAsio();
-    s2.stopAsio();
-    s3.stopAsio();
+    ASYNC_AWAIT(s1.stopAsio());
+    ASYNC_AWAIT(s2.stopAsio());
+    ASYNC_AWAIT(s3.stopAsio());
 
     SimpleLogger::shutdown();
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int async_append_handler_test() {
+AsyncTask<int> async_append_handler_test() {
     reset_log_files();
 
     std::string s1_addr = "tcp://127.0.0.1:20010";
@@ -306,17 +306,17 @@ int async_append_handler_test() {
     std::vector<RaftAsioPkg*> pkgs = {&s1, &s2, &s3};
 
     _msg("launching asio-raft servers\n");
-    CHK_Z( launch_servers(pkgs, false) );
+    CHK_Z( ASYNC_AWAIT( launch_servers(pkgs, false) ) );
 
     _msg("organizing raft group\n");
-    CHK_Z( make_group(pkgs) );
+    CHK_Z( ASYNC_AWAIT( make_group(pkgs) ) );
 
     // Set async.
     for (auto& entry: pkgs) {
         RaftAsioPkg* pp = entry;
         raft_params param = pp->raftServer->get_current_params();
         param.return_method_ = raft_params::async_handler;
-        pp->raftServer->update_params(param);
+        ASYNC_AWAIT(pp->raftServer->update_params(param));
     }
 
     // Append messages asynchronously.
@@ -328,8 +328,9 @@ int async_append_handler_test() {
         std::string test_msg = "test" + std::to_string(ii);
         ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
         msg->put(test_msg);
+        std::vector< ptr<buffer> > __ae_logs{msg};
         ptr< cmd_result< ptr<buffer> > > ret =
-            s1.raftServer->append_entries_ext( {msg} );
+            ASYNC_AWAIT(s1.raftServer->append_entries_ext(__ae_logs));
 
         cmd_result< ptr<buffer> >::handler_type my_handler =
             std::bind( async_handler,
@@ -353,16 +354,16 @@ int async_append_handler_test() {
     CHK_OK( s2.getTestSm()->isSame( *s1.getTestSm() ) );
     CHK_OK( s3.getTestSm()->isSame( *s1.getTestSm() ) );
 
-    s1.raftServer->shutdown();
-    s2.raftServer->shutdown();
-    s3.raftServer->shutdown();
+    ASYNC_AWAIT(s1.raftServer->shutdown());
+    ASYNC_AWAIT(s2.raftServer->shutdown());
+    ASYNC_AWAIT(s3.raftServer->shutdown());
     TestSuite::sleep_sec(1, "shutting down");
 
     SimpleLogger::shutdown();
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int async_append_handler_with_order_inversion_test() {
+AsyncTask<int> async_append_handler_with_order_inversion_test() {
     reset_log_files();
 
     std::string s1_addr = "tcp://127.0.0.1:20010";
@@ -375,17 +376,17 @@ int async_append_handler_with_order_inversion_test() {
     std::vector<RaftAsioPkg*> pkgs = {&s1, &s2, &s3};
 
     _msg("launching asio-raft servers\n");
-    CHK_Z( launch_servers(pkgs, false) );
+    CHK_Z( ASYNC_AWAIT( launch_servers(pkgs, false) ) );
 
     _msg("organizing raft group\n");
-    CHK_Z( make_group(pkgs) );
+    CHK_Z( ASYNC_AWAIT( make_group(pkgs) ) );
 
     // Set async.
     for (auto& entry: pkgs) {
         RaftAsioPkg* pp = entry;
         raft_params param = pp->raftServer->get_current_params();
         param.return_method_ = raft_params::async_handler;
-        pp->raftServer->update_params(param);
+        ASYNC_AWAIT(pp->raftServer->update_params(param));
     }
 
     // Set debugging parameter to inject sleep so as to mimic the thread
@@ -402,8 +403,9 @@ int async_append_handler_with_order_inversion_test() {
         std::string test_msg = "test" + std::to_string(1234);
         ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
         msg->put(test_msg);
+        std::vector< ptr<buffer> > __ae_logs{msg};
         ptr< cmd_result< ptr<buffer> > > ret =
-            s1.raftServer->append_entries_ext({msg});
+            ASYNC_AWAIT(s1.raftServer->append_entries_ext(__ae_logs));
         ret->when_ready( [&handler_invoked]
                          ( cmd_result< ptr<buffer> >& result,
                            ptr<std::exception>& err ) -> int {
@@ -422,16 +424,17 @@ int async_append_handler_with_order_inversion_test() {
     CHK_OK( s2.getTestSm()->isSame( *s1.getTestSm() ) );
     CHK_OK( s3.getTestSm()->isSame( *s1.getTestSm() ) );
 
-    s1.raftServer->shutdown();
-    s2.raftServer->shutdown();
-    s3.raftServer->shutdown();
+    ASYNC_AWAIT(s1.raftServer->shutdown());
+    ASYNC_AWAIT(s2.raftServer->shutdown());
+    ASYNC_AWAIT(s3.raftServer->shutdown());
     TestSuite::sleep_sec(1, "shutting down");
 
     SimpleLogger::shutdown();
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int global_mgr_basic_test() {
+#ifndef NURAFT_CORO_MODE
+AsyncTask<int> global_mgr_basic_test() {
     reset_log_files();
 
     nuraft_global_mgr::init();
@@ -445,17 +448,17 @@ int global_mgr_basic_test() {
     RaftAsioPkg s3(3, s3_addr);
     std::vector<RaftAsioPkg*> pkgs = {&s1, &s2, &s3};
 
-    CHK_Z( launch_servers(pkgs, false, true) );
+    CHK_Z( ASYNC_AWAIT( launch_servers(pkgs, false, true) ) );
 
     _msg("organizing raft group\n");
-    CHK_Z( make_group(pkgs) );
+    CHK_Z( ASYNC_AWAIT( make_group(pkgs) ) );
 
     // Set async.
     for (auto& entry: pkgs) {
         RaftAsioPkg* pp = entry;
         raft_params param = pp->raftServer->get_current_params();
         param.return_method_ = raft_params::async_handler;
-        pp->raftServer->update_params(param);
+        ASYNC_AWAIT(pp->raftServer->update_params(param));
     }
 
     CHK_TRUE( s1.raftServer->is_leader() );
@@ -471,7 +474,8 @@ int global_mgr_basic_test() {
         ptr<buffer> msg = buffer::alloc(sizeof(uint32_t) + msg_str.size());
         buffer_serializer bs(msg);
         bs.put_str(msg_str);
-        s1.raftServer->append_entries_ext( {msg} );
+        std::vector< ptr<buffer> > __ae_logs{msg};
+        ASYNC_AWAIT(s1.raftServer->append_entries_ext(__ae_logs));
         // To utilize thread pool, have enough break time
         // between each `append_entries`. If we don't have this,
         // append_entries's response handler will trigger the
@@ -482,17 +486,17 @@ int global_mgr_basic_test() {
     prog.done();
     TestSuite::sleep_sec(1, "wait for replication");
 
-    s1.raftServer->shutdown();
-    s2.raftServer->shutdown();
-    s3.raftServer->shutdown();
+    ASYNC_AWAIT(s1.raftServer->shutdown());
+    ASYNC_AWAIT(s2.raftServer->shutdown());
+    ASYNC_AWAIT(s3.raftServer->shutdown());
     TestSuite::sleep_sec(1, "shutting down");
 
     SimpleLogger::shutdown();
     nuraft_global_mgr::shutdown();
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int global_mgr_heavy_test() {
+AsyncTask<int> global_mgr_heavy_test() {
     reset_log_files();
 
     nuraft_global_config g_config;
@@ -508,7 +512,7 @@ int global_mgr_heavy_test() {
         pkgs.push_back(pkg);
     }
 
-    CHK_Z( launch_servers(pkgs, false, true) );
+    CHK_Z( ASYNC_AWAIT( launch_servers(pkgs, false, true) ) );
     TestSuite::sleep_sec(1, "wait for Raft group ready");
 
     // Set async.
@@ -516,7 +520,7 @@ int global_mgr_heavy_test() {
         RaftAsioPkg* pp = entry;
         raft_params param = pp->raftServer->get_current_params();
         param.return_method_ = raft_params::async_handler;
-        pp->raftServer->update_params(param);
+        ASYNC_AWAIT(pp->raftServer->update_params(param));
     }
 
     for (size_t ii=0; ii<500; ++ii) {
@@ -527,24 +531,26 @@ int global_mgr_heavy_test() {
 
         for (auto& entry: pkgs) {
             RaftAsioPkg* pkg = entry;
-            pkg->raftServer->append_entries_ext( {msg} );
+            std::vector< ptr<buffer> > __ae_logs{msg};
+            ASYNC_AWAIT(pkg->raftServer->append_entries_ext(__ae_logs));
         }
     }
     TestSuite::sleep_sec(1, "wait for replication");
 
     for (auto& entry: pkgs) {
         RaftAsioPkg* pkg = entry;
-        pkg->raftServer->shutdown();
+        ASYNC_AWAIT(pkg->raftServer->shutdown());
         delete pkg;
     }
     TestSuite::sleep_sec(1, "shutting down");
 
     SimpleLogger::shutdown();
     nuraft_global_mgr::shutdown();
-    return 0;
+    ASYNC_RETURN(0);
 }
+#endif
 
-int leadership_transfer_test() {
+AsyncTask<int> leadership_transfer_test() {
     reset_log_files();
 
     std::string s1_addr = "tcp://localhost:20010";
@@ -557,10 +563,10 @@ int leadership_transfer_test() {
     std::vector<RaftAsioPkg*> pkgs = {s1, s2, s3};
 
     _msg("launching asio-raft servers\n");
-    CHK_Z( launch_servers(pkgs, false) );
+    CHK_Z( ASYNC_AWAIT( launch_servers(pkgs, false) ) );
 
     _msg("organizing raft group\n");
-    CHK_Z( make_group(pkgs) );
+    CHK_Z( ASYNC_AWAIT( make_group(pkgs) ) );
 
     CHK_TRUE( s1->raftServer->is_leader() );
     CHK_EQ(1, s1->raftServer->get_leader());
@@ -568,11 +574,11 @@ int leadership_transfer_test() {
     CHK_EQ(1, s3->raftServer->get_leader());
 
     // Set the priority of S2 to 10.
-    CHK_EQ( raft_server::PrioritySetResult::SET, s1->raftServer->set_priority(2, 10) );
+    CHK_EQ( raft_server::PrioritySetResult::SET, ASYNC_AWAIT( s1->raftServer->set_priority(2, 10) ) );
     TestSuite::sleep_ms(500, "set priority of S2");
 
     // Set the priority of S3 to 5.
-    CHK_EQ( raft_server::PrioritySetResult::SET, s1->raftServer->set_priority(3, 5) );
+    CHK_EQ( raft_server::PrioritySetResult::SET, ASYNC_AWAIT( s1->raftServer->set_priority(3, 5) ) );
     TestSuite::sleep_ms(500, "set priority of S3");
 
     // Yield the leadership to S2.
@@ -592,7 +598,7 @@ int leadership_transfer_test() {
     // Now set the parameter to enable transfer.
     raft_params params = s2->raftServer->get_current_params();
     params.leadership_transfer_min_wait_time_ = 1000;
-    s2->raftServer->update_params(params);
+    ASYNC_AWAIT(s2->raftServer->update_params(params));
 
     // S1 should be the leader now.
     TestSuite::sleep_sec(1, "enable transfer and wait");
@@ -602,18 +608,18 @@ int leadership_transfer_test() {
     CHK_EQ(1, s3->raftServer->get_leader());
 
     // Shutdown S3
-    s3->raftServer->shutdown();
-    s3->stopAsio();
+    ASYNC_AWAIT(s3->raftServer->shutdown());
+    ASYNC_AWAIT(s3->stopAsio());
     delete s3;
 
     // Wait enough time so that S1 can detect S3's failure.
     TestSuite::sleep_sec(2, "shutdown S3 and wait");
 
     // Set the parameter to enable transfer (S1).
-    s1->raftServer->update_params(params);
+    ASYNC_AWAIT(s1->raftServer->update_params(params));
 
     // Set S2's priority higher than S1
-    CHK_EQ( raft_server::PrioritySetResult::SET, s1->raftServer->set_priority(2, 100) );
+    CHK_EQ( raft_server::PrioritySetResult::SET, ASYNC_AWAIT( s1->raftServer->set_priority(2, 100) ) );
 
     // Due to S3, transfer shouldn't happen.
     TestSuite::sleep_sec(2, "set priority of S2 and wait");
@@ -629,23 +635,23 @@ int leadership_transfer_test() {
     CHK_EQ(2, s2->raftServer->get_leader());
     CHK_EQ(2, s3->raftServer->get_leader());
 
-    s1->raftServer->shutdown();
-    s2->raftServer->shutdown();
-    s3->raftServer->shutdown();
+    ASYNC_AWAIT(s1->raftServer->shutdown());
+    ASYNC_AWAIT(s2->raftServer->shutdown());
+    ASYNC_AWAIT(s3->raftServer->shutdown());
     TestSuite::sleep_sec(1, "shutting down");
 
-    s1->stopAsio();
-    s2->stopAsio();
-    s3->stopAsio();
+    ASYNC_AWAIT(s1->stopAsio());
+    ASYNC_AWAIT(s2->stopAsio());
+    ASYNC_AWAIT(s3->stopAsio());
     delete s1;
     delete s2;
     delete s3;
 
     SimpleLogger::shutdown();
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int auto_forwarding_timeout_test() {
+AsyncTask<int> auto_forwarding_timeout_test() {
     std::string s1_addr = "127.0.0.1:20010";
     std::string s2_addr = "127.0.0.1:20020";
     std::string s3_addr = "127.0.0.1:20030";
@@ -666,10 +672,10 @@ int auto_forwarding_timeout_test() {
         return cb_func::ReturnCode::Ok;
     };
 
-    CHK_Z( launch_servers(pkgs, false, false, true, opt) );
+    CHK_Z( ASYNC_AWAIT( launch_servers(pkgs, false, false, true, opt) ) );
 
     _msg("organizing raft group\n");
-    CHK_Z( make_group(pkgs) );
+    CHK_Z( ASYNC_AWAIT( make_group(pkgs) ) );
 
     CHK_TRUE( s1.raftServer->is_leader() );
     CHK_EQ(1, s1.raftServer->get_leader());
@@ -680,15 +686,16 @@ int auto_forwarding_timeout_test() {
         RaftAsioPkg* pp = entry;
         raft_params param = pp->raftServer->get_current_params();
         param.auto_forwarding_ = true;
-        pp->raftServer->update_params(param);
+        ASYNC_AWAIT(pp->raftServer->update_params(param));
     }
 
     std::string test_msg = "test";
     ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
     msg->put(test_msg);
+std::vector< ptr<buffer> > __ae_logs{msg};
 
     // Forwarded as expected
-    auto ret1 = s3.raftServer->append_entries_ext({msg});
+    auto ret1 = ASYNC_AWAIT(s3.raftServer->append_entries_ext(__ae_logs));
     CHK_TRUE(ret1->get_accepted());
     CHK_EQ(nuraft::cmd_result_code::OK, ret1->get_result_code());
 
@@ -696,10 +703,11 @@ int auto_forwarding_timeout_test() {
         RaftAsioPkg* pp = entry;
         raft_params param = pp->raftServer->get_current_params();
         param.auto_forwarding_req_timeout_ = 100;
-        pp->raftServer->update_params(param);
+        ASYNC_AWAIT(pp->raftServer->update_params(param));
+    std::vector< ptr<buffer> > __ae_logs{msg};
     }
 
-    auto ret2 = s3.raftServer->append_entries_ext({msg});
+    auto ret2 = ASYNC_AWAIT(s3.raftServer->append_entries_ext(__ae_logs));
 
     // Timeout happened
     CHK_FALSE(ret2->get_accepted());
@@ -708,25 +716,31 @@ int auto_forwarding_timeout_test() {
         RaftAsioPkg* pp = entry;
         raft_params param = pp->raftServer->get_current_params();
         param.auto_forwarding_req_timeout_ = 0;
-        pp->raftServer->update_params(param);
+        ASYNC_AWAIT(pp->raftServer->update_params(param));
+    std::vector< ptr<buffer> > __ae_logs{msg};
     }
 
     // Work again
-    auto ret3 = s3.raftServer->append_entries_ext({msg});
+    auto ret3 = ASYNC_AWAIT(s3.raftServer->append_entries_ext(__ae_logs));
     CHK_TRUE(ret3->get_accepted());
     CHK_EQ(nuraft::cmd_result_code::OK, ret3->get_result_code());
 
-    s1.raftServer->shutdown();
-    s2.raftServer->shutdown();
-    s3.raftServer->shutdown();
+    ASYNC_AWAIT(s1.raftServer->shutdown());
+    ASYNC_AWAIT(s2.raftServer->shutdown());
+    ASYNC_AWAIT(s3.raftServer->shutdown());
     TestSuite::sleep_sec(1, "shutting down");
 
     SimpleLogger::shutdown();
 
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int auto_forwarding_test(bool async) {
+#ifndef NURAFT_CORO_MODE
+// Uses TestSuite::ThreadHolder to spawn threads whose bodies call `append_entries_ext` — a raft AsyncTask.
+// Thread callbacks are typed `std::function<int(ThreadArgs*)>` and cannot be coroutines; awaiting from them
+// requires a bridge, which the project's coro-mode rule forbids.  Disabled in coro mode until a bridgeless
+// design (e.g. running the parallel senders as coroutines on the executor via collectAll) is done.
+AsyncTask<int> auto_forwarding_test(bool async) {
     reset_log_files();
 
     std::string s1_addr = "tcp://127.0.0.1:20010";
@@ -739,10 +753,10 @@ int auto_forwarding_test(bool async) {
     std::vector<RaftAsioPkg*> pkgs = {&s1, &s2, &s3};
 
     _msg("launching asio-raft servers\n");
-    CHK_Z( launch_servers(pkgs, false) );
+    CHK_Z( ASYNC_AWAIT( launch_servers(pkgs, false) ) );
 
     _msg("organizing raft group\n");
-    CHK_Z( make_group(pkgs) );
+    CHK_Z( ASYNC_AWAIT( make_group(pkgs) ) );
 
     // Set async.
     for (auto& entry: pkgs) {
@@ -753,7 +767,7 @@ int auto_forwarding_test(bool async) {
         if (async) {
             param.return_method_ = raft_params::async_handler;
         }
-        pp->raftServer->update_params(param);
+        ASYNC_AWAIT(pp->raftServer->update_params(param));
     }
 
     // Append messages in parallel into S2 (follower).
@@ -768,8 +782,9 @@ int auto_forwarding_test(bool async) {
         std::string test_msg = "test" + std::to_string(args->ii);
         ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
         msg->put(test_msg);
+        std::vector< ptr<buffer> > __ae_logs{msg};
         ptr< cmd_result< ptr<buffer> > > ret =
-            s2.raftServer->append_entries_ext( {msg} );
+            ASYNC_AWAIT(s2.raftServer->append_entries_ext(__ae_logs));
 
         std::lock_guard<std::mutex> l(handlers_lock);
         handlers.push_back(ret);
@@ -815,16 +830,17 @@ int auto_forwarding_test(bool async) {
     CHK_OK( s2.getTestSm()->isSame( *s1.getTestSm() ) );
     CHK_OK( s3.getTestSm()->isSame( *s1.getTestSm() ) );
 
-    s1.raftServer->shutdown();
-    s2.raftServer->shutdown();
-    s3.raftServer->shutdown();
+    ASYNC_AWAIT(s1.raftServer->shutdown());
+    ASYNC_AWAIT(s2.raftServer->shutdown());
+    ASYNC_AWAIT(s3.raftServer->shutdown());
     TestSuite::sleep_sec(1, "shutting down");
 
     SimpleLogger::shutdown();
-    return 0;
+    ASYNC_RETURN(0);
 }
+#endif  // !NURAFT_CORO_MODE
 
-int enforced_state_machine_catchup_test() {
+AsyncTask<int> enforced_state_machine_catchup_test() {
     reset_log_files();
 
     std::string s1_addr = "localhost:20010";
@@ -837,10 +853,10 @@ int enforced_state_machine_catchup_test() {
     std::vector<RaftAsioPkg*> pkgs = {&s1, &s2, &s3};
 
     _msg("launching asio-raft servers\n");
-    CHK_Z( launch_servers(pkgs, false) );
+    CHK_Z( ASYNC_AWAIT( launch_servers(pkgs, false) ) );
 
     _msg("organizing raft group\n");
-    CHK_Z( make_group(pkgs) );
+    CHK_Z( ASYNC_AWAIT( make_group(pkgs) ) );
 
     CHK_TRUE( s1.raftServer->is_leader() );
     CHK_EQ(1, s1.raftServer->get_leader());
@@ -853,24 +869,25 @@ int enforced_state_machine_catchup_test() {
         ptr<buffer> msg = buffer::alloc(sizeof(uint32_t) + msg_str.size());
         buffer_serializer bs(msg);
         bs.put_str(msg_str);
-        s1.raftServer->append_entries_ext( {msg} );
+        std::vector< ptr<buffer> > __ae_logs{msg};
+        ASYNC_AWAIT(s1.raftServer->append_entries_ext(__ae_logs));
     }
     TestSuite::sleep_sec(1, "wait for replication");
 
     // Adjust the priority of S2 to zero, to block it becoming a leader.
-    CHK_EQ( raft_server::PrioritySetResult::SET, s1.raftServer->set_priority(2, 0) );
+    CHK_EQ( raft_server::PrioritySetResult::SET, ASYNC_AWAIT( s1.raftServer->set_priority(2, 0) ) );
 
     TestSuite::sleep_sec(1, "set S2's priority to zero");
 
     // Stop S3, delete data.
     uint64_t last_committed_idx = s3.raftServer->get_committed_log_idx();
-    s3.raftServer->shutdown();
-    s3.stopAsio();
+    ASYNC_AWAIT(s3.raftServer->shutdown());
+    ASYNC_AWAIT(s3.stopAsio());
     s3.getTestSm()->truncateData(last_committed_idx - 5);
 
     // Stop S1.
-    s1.raftServer->shutdown();
-    s1.stopAsio();
+    ASYNC_AWAIT(s1.raftServer->shutdown());
+    ASYNC_AWAIT(s1.stopAsio());
     TestSuite::sleep_sec(1, "stop S1 and S3");
 
     // Restart S3 with grace period option.
@@ -889,10 +906,10 @@ int enforced_state_machine_catchup_test() {
     CHK_EQ(3, s2.raftServer->get_leader());
 
     // Stop both S2 and S3 and then restart them.
-    s2.raftServer->shutdown();
-    s2.stopAsio();
-    s3.raftServer->shutdown();
-    s3.stopAsio();
+    ASYNC_AWAIT(s2.raftServer->shutdown());
+    ASYNC_AWAIT(s2.stopAsio());
+    ASYNC_AWAIT(s3.raftServer->shutdown());
+    ASYNC_AWAIT(s3.stopAsio());
     TestSuite::sleep_sec(1, "stop S2 and S3");
 
     s2.restartServer();
@@ -903,16 +920,16 @@ int enforced_state_machine_catchup_test() {
     CHK_TRUE( s3.raftServer->is_leader() );
     CHK_EQ(3, s2.raftServer->get_leader());
 
-    s1.raftServer->shutdown();
-    s2.raftServer->shutdown();
-    s3.raftServer->shutdown();
+    ASYNC_AWAIT(s1.raftServer->shutdown());
+    ASYNC_AWAIT(s2.raftServer->shutdown());
+    ASYNC_AWAIT(s3.raftServer->shutdown());
     TestSuite::sleep_sec(1, "shutting down");
 
     SimpleLogger::shutdown();
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int enforced_state_machine_catchup_with_term_inc_test() {
+AsyncTask<int> enforced_state_machine_catchup_with_term_inc_test() {
     reset_log_files();
 
     std::string s1_addr = "localhost:20010";
@@ -925,10 +942,10 @@ int enforced_state_machine_catchup_with_term_inc_test() {
     std::vector<RaftAsioPkg*> pkgs = {&s1, &s2, &s3};
 
     _msg("launching asio-raft servers\n");
-    CHK_Z( launch_servers(pkgs, false) );
+    CHK_Z( ASYNC_AWAIT( launch_servers(pkgs, false) ) );
 
     _msg("organizing raft group\n");
-    CHK_Z( make_group(pkgs) );
+    CHK_Z( ASYNC_AWAIT( make_group(pkgs) ) );
 
     CHK_TRUE( s1.raftServer->is_leader() );
     CHK_EQ(1, s1.raftServer->get_leader());
@@ -941,18 +958,19 @@ int enforced_state_machine_catchup_with_term_inc_test() {
         ptr<buffer> msg = buffer::alloc(sizeof(uint32_t) + msg_str.size());
         buffer_serializer bs(msg);
         bs.put_str(msg_str);
-        s1.raftServer->append_entries_ext( {msg} );
+        std::vector< ptr<buffer> > __ae_logs{msg};
+        ASYNC_AWAIT(s1.raftServer->append_entries_ext(__ae_logs));
     }
     TestSuite::sleep_sec(1, "wait for replication");
 
     // Adjust the priority of S2 to zero, to block it becoming a leader.
-    CHK_EQ( raft_server::PrioritySetResult::SET, s1.raftServer->set_priority(2, 0) );
+    CHK_EQ( raft_server::PrioritySetResult::SET, ASYNC_AWAIT( s1.raftServer->set_priority(2, 0) ) );
     TestSuite::sleep_sec(1, "set S2's priority to zero");
 
     // Stop S3, delete data.
     uint64_t last_committed_idx = s3.raftServer->get_committed_log_idx();
-    s3.raftServer->shutdown();
-    s3.stopAsio();
+    ASYNC_AWAIT(s3.raftServer->shutdown());
+    ASYNC_AWAIT(s3.stopAsio());
     s3.getTestSm()->truncateData(last_committed_idx - 5);
     TestSuite::sleep_ms(500, "stop S3");
 
@@ -963,8 +981,8 @@ int enforced_state_machine_catchup_with_term_inc_test() {
     TestSuite::sleep_sec(1, "leader change: S2 -> S1");
 
     // Stop S1.
-    s1.raftServer->shutdown();
-    s1.stopAsio();
+    ASYNC_AWAIT(s1.raftServer->shutdown());
+    ASYNC_AWAIT(s1.stopAsio());
     TestSuite::sleep_sec(1, "stop S1");
 
     // Restart S3 with grace period option.
@@ -981,13 +999,13 @@ int enforced_state_machine_catchup_with_term_inc_test() {
     TestSuite::sleep_ms(1500, "grace period");
     CHK_FALSE( s3.raftServer->is_leader() );
 
-    s1.raftServer->shutdown();
-    s2.raftServer->shutdown();
-    s3.raftServer->shutdown();
+    ASYNC_AWAIT(s1.raftServer->shutdown());
+    ASYNC_AWAIT(s2.raftServer->shutdown());
+    ASYNC_AWAIT(s3.raftServer->shutdown());
     TestSuite::sleep_sec(1, "shutting down");
 
     SimpleLogger::shutdown();
-    return 0;
+    ASYNC_RETURN(0);
 }
 
 void wait_for_catch_up( const RaftAsioPkg& ll,
@@ -1006,13 +1024,13 @@ void wait_for_catch_up( const RaftAsioPkg& ll,
     }
 }
 
-int try_adding_server( RaftAsioPkg& leader,
+AsyncTask<int> try_adding_server( RaftAsioPkg& leader,
                        const RaftAsioPkg& srv_to_add,
                        size_t count_limit = 3 )
 {
     for (size_t ii = 0; ii < count_limit; ++ii) {
         ptr<srv_config> s_conf = srv_to_add.getTestMgr()->get_srv_config();
-        ptr< cmd_result< ptr<buffer> > > ret = leader.raftServer->add_srv(*s_conf);
+        ptr< cmd_result< ptr<buffer> > > ret = ASYNC_AWAIT(leader.raftServer->add_srv(*s_conf));
 
         std::string ret_string = "adding S" + std::to_string(s_conf->get_id());
         bool succeeded = false;
@@ -1024,13 +1042,13 @@ int try_adding_server( RaftAsioPkg& leader,
         }
         TestSuite::sleep_sec(1, ret_string);
         if (succeeded) {
-            return 0;
+            ASYNC_RETURN(0);
         }
     }
-    return -1;
+    ASYNC_RETURN(-1);
 }
 
-int snapshot_read_failure_during_join_test(size_t log_sync_gap) {
+AsyncTask<int> snapshot_read_failure_during_join_test(size_t log_sync_gap) {
     reset_log_files();
 
     std::string s1_addr = "localhost:20010";
@@ -1043,10 +1061,10 @@ int snapshot_read_failure_during_join_test(size_t log_sync_gap) {
     std::vector<RaftAsioPkg*> pkgs = {&s1, &s2, &s3};
 
     _msg("launching asio-raft servers\n");
-    CHK_Z( launch_servers(pkgs, false, false, flag_bg_snapshot_io) );
+    CHK_Z( ASYNC_AWAIT( launch_servers(pkgs, false, false, flag_bg_snapshot_io) ) );
 
     _msg("organizing raft group\n");
-    CHK_Z( make_group({&s1, &s2}) );
+    CHK_Z( ASYNC_AWAIT( make_group({&s1, &s2}) ) );
 
     CHK_TRUE( s1.raftServer->is_leader() );
     CHK_EQ(1, s1.raftServer->get_leader());
@@ -1058,19 +1076,20 @@ int snapshot_read_failure_during_join_test(size_t log_sync_gap) {
         ptr<buffer> msg = buffer::alloc(sizeof(uint32_t) + msg_str.size());
         buffer_serializer bs(msg);
         bs.put_str(msg_str);
-        s1.raftServer->append_entries_ext( {msg} );
+        std::vector< ptr<buffer> > __ae_logs{msg};
+        ASYNC_AWAIT(s1.raftServer->append_entries_ext(__ae_logs));
     }
     TestSuite::sleep_sec(1, "wait for replication");
 
     raft_params params = s1.raftServer->get_current_params();
     params.log_sync_stop_gap_ = log_sync_gap;
-    s1.raftServer->update_params(params);
+    ASYNC_AWAIT(s1.raftServer->update_params(params));
 
     // Make the first two snapshot reads fail.
     s1.getTestSm()->setSnpReadFailure(2);
 
     // Add S3.
-    CHK_Z( try_adding_server(s1, s3) );
+    CHK_Z( ASYNC_AWAIT( try_adding_server(s1, s3) ) );
 
     // Wait until S3 completes catch-up.
     wait_for_catch_up(s1, s3);
@@ -1093,16 +1112,16 @@ int snapshot_read_failure_during_join_test(size_t log_sync_gap) {
         }
     }
 
-    s1.raftServer->shutdown();
-    s2.raftServer->shutdown();
-    s3.raftServer->shutdown();
+    ASYNC_AWAIT(s1.raftServer->shutdown());
+    ASYNC_AWAIT(s2.raftServer->shutdown());
+    ASYNC_AWAIT(s3.raftServer->shutdown());
     TestSuite::sleep_sec(1, "shutting down");
 
     SimpleLogger::shutdown();
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int snapshot_read_failure_for_lagging_server_test(size_t num_failures) {
+AsyncTask<int> snapshot_read_failure_for_lagging_server_test(size_t num_failures) {
     reset_log_files();
 
     std::string s1_addr = "localhost:20010";
@@ -1115,10 +1134,10 @@ int snapshot_read_failure_for_lagging_server_test(size_t num_failures) {
     std::vector<RaftAsioPkg*> pkgs = {&s1, &s2, &s3};
 
     _msg("launching asio-raft servers\n");
-    CHK_Z( launch_servers(pkgs, false, false, flag_bg_snapshot_io) );
+    CHK_Z( ASYNC_AWAIT( launch_servers(pkgs, false, false, flag_bg_snapshot_io) ) );
 
     _msg("organizing raft group\n");
-    CHK_Z( make_group(pkgs) );
+    CHK_Z( ASYNC_AWAIT( make_group(pkgs) ) );
 
     CHK_TRUE( s1.raftServer->is_leader() );
     CHK_EQ(1, s1.raftServer->get_leader());
@@ -1127,8 +1146,8 @@ int snapshot_read_failure_for_lagging_server_test(size_t num_failures) {
     TestSuite::sleep_sec(1, "wait for Raft group ready");
 
     // Stop S3.
-    s3.raftServer->shutdown();
-    s3.stopAsio();
+    ASYNC_AWAIT(s3.raftServer->shutdown());
+    ASYNC_AWAIT(s3.stopAsio());
     TestSuite::sleep_sec(1, "stop S3");
 
     // Replication.
@@ -1137,7 +1156,8 @@ int snapshot_read_failure_for_lagging_server_test(size_t num_failures) {
         ptr<buffer> msg = buffer::alloc(sizeof(uint32_t) + msg_str.size());
         buffer_serializer bs(msg);
         bs.put_str(msg_str);
-        s1.raftServer->append_entries_ext( {msg} );
+        std::vector< ptr<buffer> > __ae_logs{msg};
+        ASYNC_AWAIT(s1.raftServer->append_entries_ext(__ae_logs));
     }
     TestSuite::sleep_sec(1, "wait for replication");
 
@@ -1155,16 +1175,16 @@ int snapshot_read_failure_for_lagging_server_test(size_t num_failures) {
     CHK_OK( s2.getTestSm()->isSame( *s1.getTestSm() ) );
     CHK_OK( s3.getTestSm()->isSame( *s1.getTestSm() ) );
 
-    s1.raftServer->shutdown();
-    s2.raftServer->shutdown();
-    s3.raftServer->shutdown();
+    ASYNC_AWAIT(s1.raftServer->shutdown());
+    ASYNC_AWAIT(s2.raftServer->shutdown());
+    ASYNC_AWAIT(s3.raftServer->shutdown());
     TestSuite::sleep_sec(1, "shutting down");
 
     SimpleLogger::shutdown();
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int snapshot_context_timeout_normal_test() {
+AsyncTask<int> snapshot_context_timeout_normal_test() {
     reset_log_files();
 
     std::string s1_addr = "localhost:20010";
@@ -1177,10 +1197,10 @@ int snapshot_context_timeout_normal_test() {
     std::vector<RaftAsioPkg*> pkgs = {&s1, &s2, &s3};
 
     _msg("launching asio-raft servers\n");
-    CHK_Z( launch_servers(pkgs, false, false, flag_bg_snapshot_io) );
+    CHK_Z( ASYNC_AWAIT( launch_servers(pkgs, false, false, flag_bg_snapshot_io) ) );
 
     _msg("organizing raft group\n");
-    CHK_Z( make_group(pkgs) );
+    CHK_Z( ASYNC_AWAIT( make_group(pkgs) ) );
 
     CHK_TRUE( s1.raftServer->is_leader() );
     CHK_EQ(1, s1.raftServer->get_leader());
@@ -1189,8 +1209,8 @@ int snapshot_context_timeout_normal_test() {
     TestSuite::sleep_sec(1, "wait for Raft group ready");
 
     // Stop S3.
-    s3.raftServer->shutdown();
-    s3.stopAsio();
+    ASYNC_AWAIT(s3.raftServer->shutdown());
+    ASYNC_AWAIT(s3.stopAsio());
     TestSuite::sleep_sec(1, "stop S3");
 
     // Replication.
@@ -1199,7 +1219,8 @@ int snapshot_context_timeout_normal_test() {
         ptr<buffer> msg = buffer::alloc(sizeof(uint32_t) + msg_str.size());
         buffer_serializer bs(msg);
         bs.put_str(msg_str);
-        s1.raftServer->append_entries_ext( {msg} );
+        std::vector< ptr<buffer> > __ae_logs{msg};
+        ASYNC_AWAIT(s1.raftServer->append_entries_ext(__ae_logs));
     }
     TestSuite::sleep_sec(1, "wait for replication");
 
@@ -1212,8 +1233,8 @@ int snapshot_context_timeout_normal_test() {
     CHK_EQ(1, s1.getTestSm()->getNumOpenedUserCtxs());
 
     // Stop S3 again, and wait.
-    s3.raftServer->shutdown();
-    s3.stopAsio();
+    ASYNC_AWAIT(s3.raftServer->shutdown());
+    ASYNC_AWAIT(s3.stopAsio());
     TestSuite::sleep_ms(RaftAsioPkg::HEARTBEAT_MS * 25, "stop S3");
 
     // User snapshot ctx should be empty.
@@ -1231,16 +1252,16 @@ int snapshot_context_timeout_normal_test() {
     CHK_OK( s2.getTestSm()->isSame( *s1.getTestSm() ) );
     CHK_OK( s3.getTestSm()->isSame( *s1.getTestSm() ) );
 
-    s1.raftServer->shutdown();
-    s2.raftServer->shutdown();
-    s3.raftServer->shutdown();
+    ASYNC_AWAIT(s1.raftServer->shutdown());
+    ASYNC_AWAIT(s2.raftServer->shutdown());
+    ASYNC_AWAIT(s3.raftServer->shutdown());
     TestSuite::sleep_sec(1, "shutting down");
 
     SimpleLogger::shutdown();
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int snapshot_context_timeout_join_test() {
+AsyncTask<int> snapshot_context_timeout_join_test() {
     reset_log_files();
 
     std::string s1_addr = "localhost:20010";
@@ -1253,10 +1274,10 @@ int snapshot_context_timeout_join_test() {
     std::vector<RaftAsioPkg*> pkgs = {&s1, &s2, &s3};
 
     _msg("launching asio-raft servers\n");
-    CHK_Z( launch_servers(pkgs, false, false, flag_bg_snapshot_io) );
+    CHK_Z( ASYNC_AWAIT( launch_servers(pkgs, false, false, flag_bg_snapshot_io) ) );
 
     _msg("organizing raft group\n");
-    CHK_Z( make_group( {&s1, &s2} ) );
+    CHK_Z( ASYNC_AWAIT( make_group( {&s1, &s2} ) ) );
 
     CHK_TRUE( s1.raftServer->is_leader() );
     CHK_EQ(1, s1.raftServer->get_leader());
@@ -1269,24 +1290,25 @@ int snapshot_context_timeout_join_test() {
         ptr<buffer> msg = buffer::alloc(sizeof(uint32_t) + msg_str.size());
         buffer_serializer bs(msg);
         bs.put_str(msg_str);
-        s1.raftServer->append_entries_ext( {msg} );
+        std::vector< ptr<buffer> > __ae_logs{msg};
+        ASYNC_AWAIT(s1.raftServer->append_entries_ext(__ae_logs));
     }
     TestSuite::sleep_sec(1, "wait for replication");
 
     raft_params params = s1.raftServer->get_current_params();
     params.log_sync_stop_gap_ = 10;
-    s1.raftServer->update_params(params);
+    ASYNC_AWAIT(s1.raftServer->update_params(params));
 
     // Set snapshot delay for S3 and add it to the group.
     s3.getTestSm()->setSnpDelay(100);
-    CHK_Z( try_adding_server(s1, s3) );
+    CHK_Z( ASYNC_AWAIT( try_adding_server(s1, s3) ) );
 
     // User snapshot ctx should exist.
     CHK_EQ(1, s1.getTestSm()->getNumOpenedUserCtxs());
 
     // Stop S3, and wait.
-    s3.raftServer->shutdown();
-    s3.stopAsio();
+    ASYNC_AWAIT(s3.raftServer->shutdown());
+    ASYNC_AWAIT(s3.stopAsio());
     TestSuite::sleep_ms(RaftAsioPkg::HEARTBEAT_MS * 25, "stop S3");
 
     // User snapshot ctx should be empty.
@@ -1305,7 +1327,7 @@ int snapshot_context_timeout_join_test() {
     TestSuite::sleep_sec(2, "wait for previous adding server to be expired");
 
     // Re-attempt adding S3.
-    CHK_Z( try_adding_server(s1, s3) );
+    CHK_Z( ASYNC_AWAIT( try_adding_server(s1, s3) ) );
 
     // Wait until S3 completes catch-up.
     wait_for_catch_up(s1, s3);
@@ -1328,16 +1350,16 @@ int snapshot_context_timeout_join_test() {
         }
     }
 
-    s1.raftServer->shutdown();
-    s2.raftServer->shutdown();
-    s3.raftServer->shutdown();
+    ASYNC_AWAIT(s1.raftServer->shutdown());
+    ASYNC_AWAIT(s2.raftServer->shutdown());
+    ASYNC_AWAIT(s3.raftServer->shutdown());
     TestSuite::sleep_sec(1, "shutting down");
 
     SimpleLogger::shutdown();
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int snapshot_context_timeout_removed_server_test() {
+AsyncTask<int> snapshot_context_timeout_removed_server_test() {
     reset_log_files();
 
     std::string s1_addr = "localhost:20010";
@@ -1350,10 +1372,10 @@ int snapshot_context_timeout_removed_server_test() {
     std::vector<RaftAsioPkg*> pkgs = {&s1, &s2, &s3};
 
     _msg("launching asio-raft servers\n");
-    CHK_Z( launch_servers(pkgs, false, false, flag_bg_snapshot_io) );
+    CHK_Z( ASYNC_AWAIT( launch_servers(pkgs, false, false, flag_bg_snapshot_io) ) );
 
     _msg("organizing raft group\n");
-    CHK_Z( make_group(pkgs) );
+    CHK_Z( ASYNC_AWAIT( make_group(pkgs) ) );
 
     CHK_TRUE( s1.raftServer->is_leader() );
     CHK_EQ(1, s1.raftServer->get_leader());
@@ -1362,8 +1384,8 @@ int snapshot_context_timeout_removed_server_test() {
     TestSuite::sleep_sec(1, "wait for Raft group ready");
 
     // Stop S3.
-    s3.raftServer->shutdown();
-    s3.stopAsio();
+    ASYNC_AWAIT(s3.raftServer->shutdown());
+    ASYNC_AWAIT(s3.stopAsio());
     TestSuite::sleep_sec(1, "stop S3");
 
     // Replication.
@@ -1372,7 +1394,8 @@ int snapshot_context_timeout_removed_server_test() {
         ptr<buffer> msg = buffer::alloc(sizeof(uint32_t) + msg_str.size());
         buffer_serializer bs(msg);
         bs.put_str(msg_str);
-        s1.raftServer->append_entries_ext( {msg} );
+        std::vector< ptr<buffer> > __ae_logs{msg};
+        ASYNC_AWAIT(s1.raftServer->append_entries_ext(__ae_logs));
     }
     TestSuite::sleep_sec(1, "wait for replication");
 
@@ -1385,7 +1408,7 @@ int snapshot_context_timeout_removed_server_test() {
     CHK_EQ(1, s1.getTestSm()->getNumOpenedUserCtxs());
 
     // Now remove S3 from the group while it is still receiving snapshot.
-    s1.raftServer->remove_srv(3);
+    ASYNC_AWAIT(s1.raftServer->remove_srv(3));
     TestSuite::sleep_sec(1, "removing S3");
 
     // S3 shouldn't exist in the group.
@@ -1394,21 +1417,25 @@ int snapshot_context_timeout_removed_server_test() {
     // User snapshot ctx should be empty.
     CHK_Z(s1.getTestSm()->getNumOpenedUserCtxs());
 
-    s1.raftServer->shutdown();
-    s2.raftServer->shutdown();
-    s3.raftServer->shutdown();
+    ASYNC_AWAIT(s1.raftServer->shutdown());
+    ASYNC_AWAIT(s2.raftServer->shutdown());
+    ASYNC_AWAIT(s3.raftServer->shutdown());
     TestSuite::sleep_sec(1, "shutting down");
 
     SimpleLogger::shutdown();
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int pause_state_machine_execution_test(bool use_global_mgr) {
+AsyncTask<int> pause_state_machine_execution_test(bool use_global_mgr) {
     reset_log_files();
 
+#ifndef NURAFT_CORO_MODE
     if (use_global_mgr) {
         nuraft_global_mgr::init();
     }
+#else
+    (void)use_global_mgr;   // no global_mgr in coro mode; per-server executor is used unconditionally.
+#endif
 
     std::string s1_addr = "tcp://127.0.0.1:20010";
     std::string s2_addr = "tcp://127.0.0.1:20020";
@@ -1442,17 +1469,17 @@ int pause_state_machine_execution_test(bool use_global_mgr) {
     opt.raft_callback_ = raft_cb_func;
 
     _msg("launching asio-raft servers\n");
-    CHK_Z( launch_servers(pkgs, false, false, true, opt) );
+    CHK_Z( ASYNC_AWAIT( launch_servers(pkgs, false, false, true, opt) ) );
 
     _msg("organizing raft group\n");
-    CHK_Z( make_group(pkgs) );
+    CHK_Z( ASYNC_AWAIT( make_group(pkgs) ) );
 
     // Set async.
     for (auto& entry: pkgs) {
         RaftAsioPkg* pp = entry;
         raft_params param = pp->raftServer->get_current_params();
         param.return_method_ = raft_params::async_handler;
-        pp->raftServer->update_params(param);
+        ASYNC_AWAIT(pp->raftServer->update_params(param));
     }
 
     // Append messages asynchronously.
@@ -1460,15 +1487,16 @@ int pause_state_machine_execution_test(bool use_global_mgr) {
     std::list< ptr< cmd_result< ptr<buffer> > > > handlers;
     std::list<ulong> idx_list;
     std::mutex idx_list_lock;
-    auto do_async_append = [&]() {
+    auto do_async_append = [&]() -> AsyncTask<void> {
         handlers.clear();
         idx_list.clear();
         for (size_t ii=0; ii<NUM; ++ii) {
             std::string test_msg = "test" + std::to_string(ii);
             ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
             msg->put(test_msg);
+            std::vector< ptr<buffer> > __ae_logs{msg};
             ptr< cmd_result< ptr<buffer> > > ret =
-                s1.raftServer->append_entries_ext( {msg} );
+                ASYNC_AWAIT(s1.raftServer->append_entries_ext(__ae_logs));
 
             cmd_result< ptr<buffer> >::handler_type my_handler =
                 std::bind( async_handler,
@@ -1486,7 +1514,7 @@ int pause_state_machine_execution_test(bool use_global_mgr) {
     s3.raftServer->pause_state_machine_execution(1000);
     CHK_TRUE( s3.raftServer->is_state_machine_execution_paused() );
 
-    do_async_append();
+    ASYNC_AWAIT(do_async_append());
 
     // Now all async handlers should have result.
     TestSuite::sleep_sec(1, "replication");
@@ -1510,7 +1538,7 @@ int pause_state_machine_execution_test(bool use_global_mgr) {
     s3.raftServer->pause_state_machine_execution(1000);
 
     // Do append again.
-    do_async_append();
+    ASYNC_AWAIT(do_async_append());
     TestSuite::sleep_sec(1, "replication");
     {
         std::lock_guard<std::mutex> l(idx_list_lock);
@@ -1523,8 +1551,8 @@ int pause_state_machine_execution_test(bool use_global_mgr) {
 
     // Restart S3.
     // Even with paused state machine, shutdown should work.
-    s3.raftServer->shutdown();
-    s3.stopAsio();
+    ASYNC_AWAIT(s3.raftServer->shutdown());
+    ASYNC_AWAIT(s3.stopAsio());
     TestSuite::sleep_sec(1, "stop S1");
 
     // (Pause flag will be reset upon restart.)
@@ -1538,7 +1566,7 @@ int pause_state_machine_execution_test(bool use_global_mgr) {
     block_commit_thread = true;
 
     // Do append again.
-    do_async_append();
+    ASYNC_AWAIT(do_async_append());
     TestSuite::sleep_sec(1, "replication");
     {
         std::lock_guard<std::mutex> l(idx_list_lock);
@@ -1552,19 +1580,21 @@ int pause_state_machine_execution_test(bool use_global_mgr) {
     CHK_FALSE( s3.getTestSm()->isSame( *s1.getTestSm() ) );
 
     // Even with lagging state machine, shutdown should work.
-    s1.raftServer->shutdown();
-    s2.raftServer->shutdown();
-    s3.raftServer->shutdown();
+    ASYNC_AWAIT(s1.raftServer->shutdown());
+    ASYNC_AWAIT(s2.raftServer->shutdown());
+    ASYNC_AWAIT(s3.raftServer->shutdown());
     TestSuite::sleep_sec(1, "shutting down");
 
     SimpleLogger::shutdown();
+#ifndef NURAFT_CORO_MODE
     if (use_global_mgr) {
         nuraft_global_mgr::shutdown();
     }
-    return 0;
+#endif
+    ASYNC_RETURN(0);
 }
 
-int flip_learner_flag_test() {
+AsyncTask<int> flip_learner_flag_test() {
     reset_log_files();
 
     std::string s1_addr = "tcp://127.0.0.1:20010";
@@ -1577,18 +1607,18 @@ int flip_learner_flag_test() {
     std::vector<RaftAsioPkg*> pkgs = {&s1, &s2, &s3};
 
     _msg("launching asio-raft servers\n");
-    CHK_Z( launch_servers(pkgs, false) );
+    CHK_Z( ASYNC_AWAIT( launch_servers(pkgs, false) ) );
     _msg("organizing raft group\n");
-    CHK_Z( make_group(pkgs) );
+    CHK_Z( ASYNC_AWAIT( make_group(pkgs) ) );
     // Set async.
     for (auto& entry: pkgs) {
         RaftAsioPkg* pp = entry;
         raft_params param = pp->raftServer->get_current_params();
         param.return_method_ = raft_params::async_handler;
-        pp->raftServer->update_params(param);
+        ASYNC_AWAIT(pp->raftServer->update_params(param));
     }
     // Set to learner.
-    ptr<cmd_result<ptr<buffer>>> result = s1.raftServer->flip_learner_flag(s3.myId, true);
+    ptr<cmd_result<ptr<buffer>>> result = ASYNC_AWAIT(s1.raftServer->flip_learner_flag(s3.myId, true));
     CHK_EQ(cmd_result_code::OK, result->get_result_code());
     TestSuite::sleep_ms(RaftAsioPkg::HEARTBEAT_MS * 5, "wait for replication");
     for (auto& entry: pkgs) {
@@ -1597,7 +1627,7 @@ int flip_learner_flag_test() {
         CHK_TRUE(conf->get_server(s3.myId)->is_learner());
     }
     // Clear leaner.
-    result = s1.raftServer->flip_learner_flag(s3.myId, false);
+    result = ASYNC_AWAIT(s1.raftServer->flip_learner_flag(s3.myId, false));
     CHK_EQ(cmd_result_code::OK, result->get_result_code());
     TestSuite::sleep_ms(RaftAsioPkg::HEARTBEAT_MS * 5, "wait for replication");
     for (auto& entry: pkgs) {
@@ -1606,16 +1636,16 @@ int flip_learner_flag_test() {
         CHK_FALSE(conf->get_server(s3.myId)->is_learner());
     }
 
-    s1.raftServer->shutdown();
-    s2.raftServer->shutdown();
-    s3.raftServer->shutdown();
+    ASYNC_AWAIT(s1.raftServer->shutdown());
+    ASYNC_AWAIT(s2.raftServer->shutdown());
+    ASYNC_AWAIT(s3.raftServer->shutdown());
     TestSuite::sleep_sec(1, "shutting down");
 
     SimpleLogger::shutdown();
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int parallel_log_append_test() {
+AsyncTask<int> parallel_log_append_test() {
     reset_log_files();
 
     std::string s1_addr = "tcp://127.0.0.1:20010";
@@ -1628,10 +1658,10 @@ int parallel_log_append_test() {
     std::vector<RaftAsioPkg*> pkgs = {&s1, &s2, &s3};
 
     _msg("launching asio-raft servers\n");
-    CHK_Z( launch_servers(pkgs, false) );
+    CHK_Z( ASYNC_AWAIT( launch_servers(pkgs, false) ) );
 
     _msg("organizing raft group\n");
-    CHK_Z( make_group(pkgs) );
+    CHK_Z( ASYNC_AWAIT( make_group(pkgs) ) );
 
     // Set disk delay (2s for S1, 10ms for S2 and S3).
     s1.getTestMgr()->set_disk_delay(s1.raftServer.get(), 2000);
@@ -1644,7 +1674,7 @@ int parallel_log_append_test() {
         raft_params param = pp->raftServer->get_current_params();
         param.return_method_ = raft_params::async_handler;
         param.parallel_log_appending_ = true;
-        pp->raftServer->update_params(param);
+        ASYNC_AWAIT(pp->raftServer->update_params(param));
     }
 
     // Append messages asynchronously.
@@ -1652,15 +1682,16 @@ int parallel_log_append_test() {
     std::list< ptr< cmd_result< ptr<buffer> > > > handlers;
     std::list<ulong> idx_list;
     std::mutex idx_list_lock;
-    auto do_async_append = [&]() {
+    auto do_async_append = [&]() -> AsyncTask<void> {
         handlers.clear();
         idx_list.clear();
         for (size_t ii=0; ii<NUM; ++ii) {
             std::string test_msg = "test" + std::to_string(ii);
             ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
             msg->put(test_msg);
+            std::vector< ptr<buffer> > __ae_logs{msg};
             ptr< cmd_result< ptr<buffer> > > ret =
-                s1.raftServer->append_entries_ext( {msg} );
+                ASYNC_AWAIT(s1.raftServer->append_entries_ext(__ae_logs));
 
             cmd_result< ptr<buffer> >::handler_type my_handler =
                 std::bind( async_handler,
@@ -1673,7 +1704,7 @@ int parallel_log_append_test() {
             handlers.push_back(ret);
         }
     };
-    do_async_append();
+    ASYNC_AWAIT(do_async_append());
 
     TestSuite::sleep_sec(1, "wait for replication");
 
@@ -1695,16 +1726,16 @@ int parallel_log_append_test() {
     CHK_EQ( s1.getTestMgr()->load_log_store()->last_durable_index(),
             s1.getTestMgr()->load_log_store()->next_slot() - 1 );
 
-    s1.raftServer->shutdown();
-    s2.raftServer->shutdown();
-    s3.raftServer->shutdown();
+    ASYNC_AWAIT(s1.raftServer->shutdown());
+    ASYNC_AWAIT(s2.raftServer->shutdown());
+    ASYNC_AWAIT(s3.raftServer->shutdown());
     TestSuite::sleep_sec(1, "shutting down");
 
     SimpleLogger::shutdown();
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int custom_resolver_test() {
+AsyncTask<int> custom_resolver_test() {
     reset_log_files();
 
     std::string s1_addr = "S1:1234";
@@ -1720,17 +1751,17 @@ int custom_resolver_test() {
     s1.useCustomResolver = s2.useCustomResolver = s3.useCustomResolver = true;
 
     _msg("launching asio-raft servers\n");
-    CHK_Z( launch_servers(pkgs, false) );
+    CHK_Z( ASYNC_AWAIT( launch_servers(pkgs, false) ) );
 
     _msg("organizing raft group\n");
-    CHK_Z( make_group(pkgs) );
+    CHK_Z( ASYNC_AWAIT( make_group(pkgs) ) );
 
     // Set async mode.
     for (auto& entry: pkgs) {
         RaftAsioPkg* pp = entry;
         raft_params param = pp->raftServer->get_current_params();
         param.return_method_ = raft_params::async_handler;
-        pp->raftServer->update_params(param);
+        ASYNC_AWAIT(pp->raftServer->update_params(param));
     }
 
     // Append messages asynchronously.
@@ -1738,15 +1769,16 @@ int custom_resolver_test() {
     std::list< ptr< cmd_result< ptr<buffer> > > > handlers;
     std::list<ulong> idx_list;
     std::mutex idx_list_lock;
-    auto do_async_append = [&]() {
+    auto do_async_append = [&]() -> AsyncTask<void> {
         handlers.clear();
         idx_list.clear();
         for (size_t ii=0; ii<NUM; ++ii) {
             std::string test_msg = "test" + std::to_string(ii);
             ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
             msg->put(test_msg);
+            std::vector< ptr<buffer> > __ae_logs{msg};
             ptr< cmd_result< ptr<buffer> > > ret =
-                s1.raftServer->append_entries_ext( {msg} );
+                ASYNC_AWAIT(s1.raftServer->append_entries_ext(__ae_logs));
 
             cmd_result< ptr<buffer> >::handler_type my_handler =
                 std::bind( async_handler,
@@ -1759,7 +1791,7 @@ int custom_resolver_test() {
             handlers.push_back(ret);
         }
     };
-    do_async_append();
+    ASYNC_AWAIT(do_async_append());
 
     TestSuite::sleep_sec(1, "wait for replication");
 
@@ -1773,16 +1805,16 @@ int custom_resolver_test() {
     CHK_OK( s2.getTestSm()->isSame( *s1.getTestSm() ) );
     CHK_OK( s3.getTestSm()->isSame( *s1.getTestSm() ) );
 
-    s1.raftServer->shutdown();
-    s2.raftServer->shutdown();
-    s3.raftServer->shutdown();
+    ASYNC_AWAIT(s1.raftServer->shutdown());
+    ASYNC_AWAIT(s2.raftServer->shutdown());
+    ASYNC_AWAIT(s3.raftServer->shutdown());
     TestSuite::sleep_sec(1, "shutting down");
 
     SimpleLogger::shutdown();
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int log_timestamp_test() {
+AsyncTask<int> log_timestamp_test() {
     reset_log_files();
 
     std::string s1_addr = "tcp://127.0.0.1:20010";
@@ -1798,10 +1830,10 @@ int log_timestamp_test() {
     s1.useLogTimestamp = s2.useLogTimestamp = s3.useLogTimestamp = true;
 
     _msg("launching asio-raft servers\n");
-    CHK_Z( launch_servers(pkgs, false) );
+    CHK_Z( ASYNC_AWAIT( launch_servers(pkgs, false) ) );
 
     _msg("organizing raft group\n");
-    CHK_Z( make_group(pkgs) );
+    CHK_Z( ASYNC_AWAIT( make_group(pkgs) ) );
 
     // Set async mode.
     for (auto& entry: pkgs) {
@@ -1809,7 +1841,7 @@ int log_timestamp_test() {
         raft_params param = pp->raftServer->get_current_params();
         param.return_method_ = raft_params::async_handler;
         param.reserved_log_items_ = 100;
-        pp->raftServer->update_params(param);
+        ASYNC_AWAIT(pp->raftServer->update_params(param));
     }
 
     // Append messages asynchronously.
@@ -1817,15 +1849,16 @@ int log_timestamp_test() {
     std::list< ptr< cmd_result< ptr<buffer> > > > handlers;
     std::list<ulong> idx_list;
     std::mutex idx_list_lock;
-    auto do_async_append = [&](RaftAsioPkg& target_srv) {
+    auto do_async_append = [&](RaftAsioPkg& target_srv) -> AsyncTask<void> {
         handlers.clear();
         idx_list.clear();
         for (size_t ii=0; ii<NUM; ++ii) {
             std::string test_msg = "test" + std::to_string(ii);
             ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
             msg->put(test_msg);
+            std::vector< ptr<buffer> > __ae_logs{msg};
             ptr< cmd_result< ptr<buffer> > > ret =
-                target_srv.raftServer->append_entries_ext( {msg} );
+                ASYNC_AWAIT(target_srv.raftServer->append_entries_ext(__ae_logs));
 
             cmd_result< ptr<buffer> >::handler_type my_handler =
                 std::bind( async_handler,
@@ -1838,7 +1871,7 @@ int log_timestamp_test() {
             handlers.push_back(ret);
         }
     };
-    do_async_append(s1);
+    ASYNC_AWAIT(do_async_append(s1));
 
     TestSuite::sleep_sec(1, "wait for replication");
     // Now all async handlers should have result.
@@ -1848,9 +1881,9 @@ int log_timestamp_test() {
     }
 
     // Make S2 leader and append logs.
-    s2.raftServer->request_leadership();
+    ASYNC_AWAIT(s2.raftServer->request_leadership());
     TestSuite::sleep_sec(1, "make S2 leader");
-    do_async_append(s2);
+    ASYNC_AWAIT(do_async_append(s2));
     TestSuite::sleep_sec(1, "wait for replication");
     // Now all async handlers should have result.
     {
@@ -1859,9 +1892,9 @@ int log_timestamp_test() {
     }
 
     // Make S3 leader and append logs.
-    s3.raftServer->request_leadership();
+    ASYNC_AWAIT(s3.raftServer->request_leadership());
     TestSuite::sleep_sec(1, "make S3 leader");
-    do_async_append(s3);
+    ASYNC_AWAIT(do_async_append(s3));
     TestSuite::sleep_sec(1, "wait for replication");
     // Now all async handlers should have result.
     {
@@ -1870,12 +1903,12 @@ int log_timestamp_test() {
     }
 
     // Remove S2, and shut it down.
-    s3.raftServer->remove_srv(2);
+    ASYNC_AWAIT(s3.raftServer->remove_srv(2));
     TestSuite::sleep_sec(1, "removing S2");
 
     // Shutdown S2
-    s2.raftServer->shutdown();
-    s2.stopAsio();
+    ASYNC_AWAIT(s2.raftServer->shutdown());
+    ASYNC_AWAIT(s2.stopAsio());
     TestSuite::sleep_sec(1, "shutting down S2");
 
     // Add S4
@@ -1887,11 +1920,11 @@ int log_timestamp_test() {
         raft_params param = s4.raftServer->get_current_params();
         param.return_method_ = raft_params::async_handler;
         param.reserved_log_items_ = 100;
-        s4.raftServer->update_params(param);
+        ASYNC_AWAIT(s4.raftServer->update_params(param));
     }
     TestSuite::sleep_sec(1, "starting S4");
 
-    s3.raftServer->add_srv( *(s4.getTestMgr()->get_srv_config()) );
+    ASYNC_AWAIT(s3.raftServer->add_srv( *(s4.getTestMgr()->get_srv_config()) ));
     TestSuite::sleep_sec(1, "adding S4");
 
     // State machine should be identical.
@@ -1912,8 +1945,8 @@ int log_timestamp_test() {
                 // We don't need to compare it.
                 continue;
             }
-            ptr<log_entry> src_le = src_log_store->entry_at(ii);
-            ptr<log_entry> dst_le = dst_log_store->entry_at(ii);
+            ptr<log_entry> src_le = ASYNC_AWAIT(src_log_store->entry_at(ii));
+            ptr<log_entry> dst_le = ASYNC_AWAIT(dst_log_store->entry_at(ii));
             TestSuite::_msg("index %2lu, type %d, %lu %lu\n",
                             ii, src_le->get_val_type(),
                             src_le->get_timestamp(), dst_le->get_timestamp());
@@ -1922,16 +1955,16 @@ int log_timestamp_test() {
         }
     }
 
-    s1.raftServer->shutdown();
-    s3.raftServer->shutdown();
-    s4.raftServer->shutdown();
+    ASYNC_AWAIT(s1.raftServer->shutdown());
+    ASYNC_AWAIT(s3.raftServer->shutdown());
+    ASYNC_AWAIT(s4.raftServer->shutdown());
     TestSuite::sleep_sec(1, "shutting down");
 
     SimpleLogger::shutdown();
-    return 0;
+    ASYNC_RETURN(0);
 }
 
-int custom_io_context_test() {
+AsyncTask<int> custom_io_context_test() {
     reset_log_files();
 
     std::string s1_addr = "tcp://127.0.0.1:20010";
@@ -1967,17 +2000,17 @@ int custom_io_context_test() {
     }
 
     _msg("launching asio-raft servers\n");
-    CHK_Z( launch_servers(pkgs, false) );
+    CHK_Z( ASYNC_AWAIT( launch_servers(pkgs, false) ) );
 
     _msg("organizing raft group\n");
-    CHK_Z( make_group(pkgs) );
+    CHK_Z( ASYNC_AWAIT( make_group(pkgs) ) );
 
     // Set async.
     for (auto& entry: pkgs) {
         RaftAsioPkg* pp = entry;
         raft_params param = pp->raftServer->get_current_params();
         param.return_method_ = raft_params::async_handler;
-        pp->raftServer->update_params(param);
+        ASYNC_AWAIT(pp->raftServer->update_params(param));
     }
 
     // Append messages asynchronously.
@@ -1989,8 +2022,9 @@ int custom_io_context_test() {
         std::string test_msg = "test" + std::to_string(ii);
         ptr<buffer> msg = buffer::alloc(test_msg.size() + 1);
         msg->put(test_msg);
+        std::vector< ptr<buffer> > __ae_logs{msg};
         ptr< cmd_result< ptr<buffer> > > ret =
-            s1.raftServer->append_entries_ext( {msg} );
+            ASYNC_AWAIT(s1.raftServer->append_entries_ext(__ae_logs));
 
         cmd_result< ptr<buffer> >::handler_type my_handler =
             std::bind( async_handler,
@@ -2014,9 +2048,9 @@ int custom_io_context_test() {
     CHK_OK( s2.getTestSm()->isSame( *s1.getTestSm() ) );
     CHK_OK( s3.getTestSm()->isSame( *s1.getTestSm() ) );
 
-    s1.raftServer->shutdown();
-    s2.raftServer->shutdown();
-    s3.raftServer->shutdown();
+    ASYNC_AWAIT(s1.raftServer->shutdown());
+    ASYNC_AWAIT(s2.raftServer->shutdown());
+    ASYNC_AWAIT(s3.raftServer->shutdown());
 
     custom_io_context.stop();
     while (!custom_io_context.stopped()) {
@@ -2029,7 +2063,7 @@ int custom_io_context_test() {
     TestSuite::sleep_sec(1, "shutting down");
 
     SimpleLogger::shutdown();
-    return 0;
+    ASYNC_RETURN(0);
 }
 
 
@@ -2062,11 +2096,13 @@ int main(int argc, char** argv) {
     ts.doTest( "async append handler with order inversion test",
                async_append_handler_with_order_inversion_test );
 
+#ifndef NURAFT_CORO_MODE
     ts.doTest( "global manager basic test",
                global_mgr_basic_test );
 
     ts.doTest( "global manager heavy test",
                global_mgr_heavy_test );
+#endif
 
     ts.doTest( "leadership transfer test",
                leadership_transfer_test );
@@ -2074,9 +2110,11 @@ int main(int argc, char** argv) {
     ts.doTest( "auto forwarding timeout test",
                auto_forwarding_timeout_test );
 
+#ifndef NURAFT_CORO_MODE
     ts.doTest( "auto forwarding test",
                auto_forwarding_test,
                TestRange<bool>( {false, true} ) );
+#endif
 
     ts.doTest( "enforced state machine catch-up test",
                enforced_state_machine_catchup_test );

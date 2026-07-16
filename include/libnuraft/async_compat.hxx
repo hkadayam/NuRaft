@@ -24,6 +24,7 @@ You may obtain a copy of the License at
 #ifdef NURAFT_CORO_MODE
 
 #include <folly/coro/Baton.h>
+#include <folly/coro/BlockingWait.h>
 #include <folly/coro/Invoke.h>
 #include <folly/coro/Sleep.h>
 #include <folly/coro/Timeout.h>
@@ -36,6 +37,7 @@ You may obtain a copy of the License at
 
 #include <atomic>
 #include <chrono>
+#include <optional>
 #include <thread>
 
 namespace nuraft {
@@ -174,14 +176,26 @@ private:
 
 } // namespace nuraft
 
-#define ASYNC_AWAIT(expr)  co_await (expr)
+#define ASYNC_AWAIT(expr)  (co_await (expr))
 #define ASYNC_RETURN(expr) co_return (expr)
 #define ASYNC_RETURN_VOID  co_return
 
 // Take a sync fast-path `std::optional<T>` when populated, otherwise `co_await` the slow-path AsyncTask.
-// Uses GCC/clang statement expressions.  Zero coroutine overhead on the fast-path hit.
+// Routed through a helper Task to avoid a GCC 11 ICE on statement-expressions with `co_await` inside a
+// ternary (gimplify_var_or_parm_decl).  The lambda defers evaluation of `await_expr` — it only runs when the
+// fast-path optional was empty, preserving the zero-cost hit path.
+namespace nuraft { namespace detail {
+
+template < typename T, typename AwaitFn >
+folly::coro::Task< T > try_or_await(std::optional< T > opt, AwaitFn fn) {
+    if (opt) { co_return std::move(*opt); }
+    co_return co_await fn();
+}
+
+} } // namespace nuraft::detail
+
 #define ASYNC_TRY_OR_AWAIT(try_expr, await_expr) \
-    ({ auto _opt = (try_expr); _opt ? std::move(*_opt) : ASYNC_AWAIT(await_expr); })
+    (co_await ::nuraft::detail::try_or_await((try_expr), [&]() { return (await_expr); }))
 
 // Fire-and-forget: run `body_lambda` (returning AsyncTask<void>) on `exec`, discard the future.  Sync mode:
 // invoke inline on the caller thread.  Variadic so preprocessor doesn't misparse commas inside lambda captures
@@ -203,8 +217,9 @@ namespace nuraft {
 
 // Mode-agnostic sleep — must be co_awaited via ASYNC_AWAIT.  Async: folly::coro::sleep suspends the coroutine.
 // Sync: std::this_thread::sleep_for blocks the calling thread.
-inline AsyncTask< void > co_sleep_for(std::chrono::milliseconds ms) {
-    co_await folly::coro::sleep(ms);
+template < typename Rep, typename Period >
+inline AsyncTask< void > co_sleep_for(std::chrono::duration< Rep, Period > d) {
+    co_await folly::coro::sleep(std::chrono::duration_cast< std::chrono::milliseconds >(d));
 }
 
 } // namespace nuraft
@@ -229,8 +244,9 @@ inline AsyncTask< void > co_sleep_for(std::chrono::milliseconds ms) {
 namespace nuraft {
 
 // Mode-agnostic sleep — see async-mode variant above for the coroutine version.  Sync mode blocks the caller.
-inline void co_sleep_for(std::chrono::milliseconds ms) {
-    std::this_thread::sleep_for(ms);
+template < typename Rep, typename Period >
+inline void co_sleep_for(std::chrono::duration< Rep, Period > d) {
+    std::this_thread::sleep_for(d);
 }
 
 template < typename T >
