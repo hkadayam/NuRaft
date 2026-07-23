@@ -192,7 +192,7 @@ AsyncTask<void> snapshot_io_mgr::async_io_loop() {
             bool is_last_request = false;
 
             int rc = ASYNC_AWAIT(elem->raft_->state_machine_->read_logical_snp_obj
-                     ( *elem->snapshot_, user_snp_ctx, obj_idx,
+                     ( elem->snapshot_, user_snp_ctx, obj_idx,
                        data, is_last_request ));
             if (rc < 0) {
                 // Snapshot read failed.

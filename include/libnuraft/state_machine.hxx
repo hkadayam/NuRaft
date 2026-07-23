@@ -213,9 +213,9 @@ public:
      * @param offset Byte offset of given chunk.
      * @param data Payload of given chunk.
      */
-    virtual AsyncTask<void> save_snapshot_data(snapshot& s,
+    virtual AsyncTask<void> save_snapshot_data(const ptr<snapshot>& s,
                                                const ulong offset,
-                                               buffer& data) {
+                                               const ptr<buffer>& data) {
         ASYNC_RETURN_VOID;
     }
 
@@ -242,9 +242,9 @@ public:
      * @param is_first_obj `true` if this is the first object.
      * @param is_last_obj `true` if this is the last object.
      */
-    virtual AsyncTask<void> save_logical_snp_obj(snapshot& s,
+    virtual AsyncTask<void> save_logical_snp_obj(const ptr<snapshot>& s,
                                                           ulong& obj_id,
-                                                          buffer& data,
+                                                          const ptr<buffer>& data,
                                                           bool is_first_obj,
                                                           bool is_last_obj) {
         ASYNC_RETURN_VOID;
@@ -256,7 +256,7 @@ public:
      * @param s Snapshot instance to apply.
      * @returm `true` on success.
      */
-    virtual AsyncTask<bool> apply_snapshot(snapshot& s) = 0;
+    virtual AsyncTask<bool> apply_snapshot(const ptr<snapshot>& s) = 0;
 
     /**
      * (Deprecated)
@@ -269,7 +269,7 @@ public:
      * @return Amount of bytes read.
      *         0 if failed.
      */
-    virtual AsyncTask<int> read_snapshot_data(snapshot& s,
+    virtual AsyncTask<int> read_snapshot_data(const ptr<snapshot>& s,
                                               const ulong offset,
                                               buffer& data) {
         ASYNC_RETURN(0);
@@ -296,7 +296,7 @@ public:
      * @param[out] is_last_obj Set `true` if this is the last object.
      * @return Negative number if failed.
      */
-    virtual AsyncTask<int> read_logical_snp_obj(snapshot& s,
+    virtual AsyncTask<int> read_logical_snp_obj(const ptr<snapshot>& s,
                                                          void*& user_snp_ctx,
                                                          ulong obj_id,
                                                          ptr<buffer>& data_out,
@@ -347,7 +347,7 @@ public:
      * @param when_done Callback function that will be called after snapshot creation is done.  Coro callers wrap
      * this callback in a Baton and co_await the Baton — sync callers use it directly.
      */
-    virtual void create_snapshot(snapshot& s,
+    virtual void create_snapshot(const ptr<snapshot>& s,
                                  async_result<bool>::handler_type& when_done) = 0;
 
     /**

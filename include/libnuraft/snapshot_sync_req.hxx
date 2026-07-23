@@ -45,14 +45,14 @@ public:
 
     static ptr<snapshot_sync_req> deserialize(buffer_serializer& bs);
 
-    snapshot& get_snapshot() const {
-        return *snapshot_;
+    const ptr<snapshot>& get_snapshot() const {
+        return snapshot_;
     }
 
     ulong get_offset() const { return offset_; }
     void set_offset(const ulong src) { offset_ = src; }
 
-    buffer& get_data() const { return *data_; }
+    const ptr<buffer>& get_data() const { return data_; }
 
     bool is_done() const { return done_; }
 

@@ -182,7 +182,7 @@ AsyncTask<ptr<req_msg>> raft_server::create_sync_snapshot_req(ptr<peer>& pp,
         ulong sz_left = ( snp->size() > offset ) ? ( snp->size() - offset ) : 0;
         int32 blk_sz = get_snapshot_sync_block_size();
         data = buffer::alloc((size_t)(std::min((ulong)blk_sz, sz_left)));
-        int32 sz_rd = ASYNC_AWAIT(state_machine_->read_snapshot_data(*snp, offset, *data));
+        int32 sz_rd = ASYNC_AWAIT(state_machine_->read_snapshot_data(snp, offset, *data));
         if ((size_t)sz_rd < data->size()) {
             p_er( "only %d bytes could be read from snapshot while %zu "
                   "bytes are expected, must be something wrong, exit.",
@@ -203,7 +203,7 @@ AsyncTask<ptr<req_msg>> raft_server::create_sync_snapshot_req(ptr<peer>& pp,
         p_dv("peer: %d, obj_idx: %" PRIu64 ", user_snp_ctx %p",
              (int)p.get_id(), obj_idx, user_snp_ctx);
 
-        int rc = ASYNC_AWAIT(state_machine_->read_logical_snp_obj( *snp, user_snp_ctx, obj_idx,
+        int rc = ASYNC_AWAIT(state_machine_->read_logical_snp_obj( snp, user_snp_ctx, obj_idx,
                                                                    data, last_request ));
         if (rc < 0) {
             p_wn( "reading snapshot (idx %" PRIu64 ", term %" PRIu64
@@ -284,10 +284,10 @@ AsyncTask<ptr<resp_msg>> raft_server::handle_install_snapshot_req(req_msg& req, 
 
     ptr<snapshot_sync_req> sync_req =
         snapshot_sync_req::deserialize(entries[0]->get_buf());
-    if (sync_req->get_snapshot().get_last_log_idx() <= quick_commit_index_) {
+    if (sync_req->get_snapshot()->get_last_log_idx() <= quick_commit_index_) {
         p_wn( "received a snapshot (%" PRIu64 ") that is older than "
               "current commit idx (%" PRIu64 "), last log idx %" PRIu64,
-              sync_req->get_snapshot().get_last_log_idx(),
+              sync_req->get_snapshot()->get_last_log_idx(),
               quick_commit_index_.load(),
               log_store_->next_slot() - 1);
         // Put dummy CTX to end the snapshot sync.
@@ -300,10 +300,10 @@ AsyncTask<ptr<resp_msg>> raft_server::handle_install_snapshot_req(req_msg& req, 
     }
 
     if (ASYNC_AWAIT(handle_snapshot_sync_req(*sync_req, guard))) {
-        if (sync_req->get_snapshot().get_type() == snapshot::raw_binary) {
+        if (sync_req->get_snapshot()->get_type() == snapshot::raw_binary) {
             // LCOV_EXCL_START
             // Raw binary: add received byte to offset.
-            resp->accept(sync_req->get_offset() + sync_req->get_data().size());
+            resp->accept(sync_req->get_offset() + sync_req->get_data()->size());
             // LCOV_EXCL_STOP
 
         } else {
@@ -473,8 +473,8 @@ AsyncTask<bool> raft_server::handle_snapshot_sync_req(snapshot_sync_req& req, Re
         // INFO level: log only first and last object.
         p_in("save snapshot (idx %" PRIu64 ", term %" PRIu64 ") offset 0x%" PRIx64
              ", %s %s",
-             req.get_snapshot().get_last_log_idx(),
-             req.get_snapshot().get_last_log_term(),
+             req.get_snapshot()->get_last_log_idx(),
+             req.get_snapshot()->get_last_log_term(),
              req.get_offset(),
              (is_first_obj) ? "first obj" : "",
              (is_last_obj)  ? "last obj"  : "" );
@@ -482,8 +482,8 @@ AsyncTask<bool> raft_server::handle_snapshot_sync_req(snapshot_sync_req& req, Re
         // above DEBUG: log all.
         p_db("save snapshot (idx %" PRIu64 ", term %" PRIu64 ") offset 0x%" PRIx64
              ", %s %s",
-             req.get_snapshot().get_last_log_idx(),
-             req.get_snapshot().get_last_log_term(),
+             req.get_snapshot()->get_last_log_idx(),
+             req.get_snapshot()->get_last_log_term(),
              req.get_offset(),
              (is_first_obj) ? "first obj" : "",
              (is_last_obj)  ? "last obj"  : "" );
@@ -508,7 +508,7 @@ AsyncTask<bool> raft_server::handle_snapshot_sync_req(snapshot_sync_req& req, Re
     // Set initialized flag
     if (!initialized_) initialized_ = true;
 
-    if (req.get_snapshot().get_type() == snapshot::raw_binary) {
+    if (req.get_snapshot()->get_type() == snapshot::raw_binary) {
         // LCOV_EXCL_START
         // Raw binary type (original).
         ASYNC_AWAIT(state_machine_->save_snapshot_data(req.get_snapshot(),
@@ -519,8 +519,8 @@ AsyncTask<bool> raft_server::handle_snapshot_sync_req(snapshot_sync_req& req, Re
     } else {
         // Logical object type.
         ulong obj_id = req.get_offset();
-        buffer& buf = req.get_data();
-        buf.pos(0);
+        const ptr<buffer>& buf = req.get_data();
+        buf->pos(0);
         ASYNC_AWAIT(state_machine_->save_logical_snp_obj(req.get_snapshot(),
                                                          obj_id,
                                                          buf,
@@ -562,9 +562,9 @@ AsyncTask<bool> raft_server::handle_snapshot_sync_req(snapshot_sync_req& req, Re
 
         p_in( "successfully receive a snapshot (idx %" PRIu64 " term %" PRIu64
               ") from leader",
-              req.get_snapshot().get_last_log_idx(),
-              req.get_snapshot().get_last_log_term() );
-        if (ASYNC_AWAIT(log_store_->compact(req.get_snapshot().get_last_log_idx()))) {
+              req.get_snapshot()->get_last_log_idx(),
+              req.get_snapshot()->get_last_log_term() );
+        if (ASYNC_AWAIT(log_store_->compact(req.get_snapshot()->get_last_log_idx()))) {
             // The state machine will not be able to commit anything before the
             // snapshot is applied, so make this synchronously with election
             // timer stopped as usually applying a snapshot may take a very
@@ -582,7 +582,7 @@ AsyncTask<bool> raft_server::handle_snapshot_sync_req(snapshot_sync_req& req, Re
                 // LCOV_EXCL_STOP
             }
 
-            auto snap_conf = req.get_snapshot().get_last_config();
+            auto snap_conf = req.get_snapshot()->get_last_config();
             ptr<cluster_config> c_conf = get_config();
             if (snap_conf->get_log_idx() > c_conf->get_log_idx()) {
                 ASYNC_AWAIT(ctx_->state_mgr_->save_config(*snap_conf));
@@ -599,19 +599,19 @@ AsyncTask<bool> raft_server::handle_snapshot_sync_req(snapshot_sync_req& req, Re
                      c_conf->get_prev_log_idx());
             }
 
-            precommit_index_ = req.get_snapshot().get_last_log_idx();
-            sm_commit_index_ = req.get_snapshot().get_last_log_idx();
-            quick_commit_index_ = req.get_snapshot().get_last_log_idx();
-            lagging_sm_target_index_ = req.get_snapshot().get_last_log_idx();
+            precommit_index_ = req.get_snapshot()->get_last_log_idx();
+            sm_commit_index_ = req.get_snapshot()->get_last_log_idx();
+            quick_commit_index_ = req.get_snapshot()->get_last_log_idx();
+            lagging_sm_target_index_ = req.get_snapshot()->get_last_log_idx();
 
             ASYNC_AWAIT(ctx_->state_mgr_->save_state(*state_));
 
             ptr<snapshot> new_snp = cs_new<snapshot>
-                                    ( req.get_snapshot().get_last_log_idx(),
-                                      req.get_snapshot().get_last_log_term(),
+                                    ( req.get_snapshot()->get_last_log_idx(),
+                                      req.get_snapshot()->get_last_log_term(),
                                       c_conf,
-                                      req.get_snapshot().size(),
-                                      req.get_snapshot().get_type() );
+                                      req.get_snapshot()->size(),
+                                      req.get_snapshot()->get_type() );
             set_last_snapshot(new_snp);
 
             ASYNC_AWAIT(restart_election_timer());

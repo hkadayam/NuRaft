@@ -381,6 +381,14 @@ target_include_directories(shared_lib
 target_link_libraries(shared_lib PUBLIC ${LIBRARIES})
 target_link_libraries(static_lib PUBLIC ${LIBRARIES})
 
+# Propagate NURAFT_CORO_MODE to consumers: the public headers (async_compat.hxx, log_store.hxx, state_mgr.hxx)
+# check `#ifdef NURAFT_CORO_MODE` to pick the AsyncTask<T> alias, so any TU linking the lib must see the same
+# define or its virtual overrides and calls won't line up with the vtable emitted here.
+if(NURAFT_CORO_MODE)
+    target_compile_definitions(static_lib PUBLIC NURAFT_CORO_MODE)
+    target_compile_definitions(shared_lib PUBLIC NURAFT_CORO_MODE)
+endif()
+
 # endif ()
 if(WIN32)
     set(LIBRARY_OUTPUT_NAME "${LIBRARY_NAME}.lib")

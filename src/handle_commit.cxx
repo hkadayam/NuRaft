@@ -817,7 +817,7 @@ AsyncTask<bool> raft_server::snapshot_and_compact(ulong committed_idx, bool forc
             async_result<bool>::handler_type snp_cb =
                 [&snp_done, &result, &err_ptr]
                 (bool& r, ptr<std::exception>& e) { result = r; err_ptr = e; snp_done.post(); };
-            state_machine_->create_snapshot(*new_snapshot, snp_cb);
+            state_machine_->create_snapshot(new_snapshot, snp_cb);
             ASYNC_AWAIT(snp_done.wait());
             ASYNC_AWAIT(on_snapshot_completed(new_snapshot, manual_creation_cb, result, err_ptr));
             p_in("create snapshot idx %" PRIu64 " log_term %" PRIu64 " done: %" PRIu64
