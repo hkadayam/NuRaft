@@ -152,7 +152,7 @@ AsyncTask<void> raft_server::commit_loop() {
         } catch (std::exception& err) {
             // LCOV_EXCL_START
             commit_bg_stopped_ = true;
-            p_er("commit_loop coroutine encounter err %s, "
+            p_er("commit_loop encountered err %s, "
                  "exiting to protect the system",
                  err.what());
             ctx_->state_mgr_->system_exit(raft_err::N20_background_commit_err);

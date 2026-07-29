@@ -139,7 +139,7 @@ public:
     /**
      * Shutdown the global snapshot IO manager.
      */
-    void shutdown();
+    AsyncTask< void > shutdown();
 
 private:
     struct io_queue_elem;

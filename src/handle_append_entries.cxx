@@ -129,7 +129,6 @@ struct resp_appendix {
 };
 
 AsyncTask<void> raft_server::append_entries_in_bg() {
-    p_in("bg append_entries coroutine initiated");
     while (true) {
         ASYNC_AWAIT(bg_append_baton_.wait());
         bg_append_baton_.reset();
@@ -137,7 +136,6 @@ AsyncTask<void> raft_server::append_entries_in_bg() {
         ASYNC_AWAIT(append_entries_in_bg_exec());
     }
     append_bg_stopped_ = true;
-    p_in("bg append_entries coroutine terminated");
     ASYNC_RETURN_VOID;
 }
 

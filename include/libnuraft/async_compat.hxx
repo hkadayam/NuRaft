@@ -53,7 +53,11 @@ public:
     AsyncTask< void > wait_for(std::chrono::milliseconds ms) {
         try {
             co_await folly::coro::timeout(wait(), ms);
-        } catch (folly::FutureTimeout const&) {}
+        } catch (folly::FutureTimeout const&) {
+        } catch (folly::FutureNoTimekeeper const&) {
+            // Timekeeper singleton gone (process-exit static destruction). Same handling as a timeout: return so
+            // the caller re-checks its stop flag and unwinds its loop.
+        }
     }
     void post() { inner_.post(); }
     void reset() { inner_.reset(); }
@@ -107,8 +111,10 @@ public:
     JoinHandle(JoinHandle const&) = delete;
     JoinHandle& operator=(JoinHandle const&) = delete;
 
-    void join() {
-        if (future_.valid()) { std::move(future_).get(); }
+    // Awaits the worker's exit by suspending the awaiting coroutine (no thread block), so it is safe when the
+    // awaiter shares an executor with the worker. The worker's stop signal must be posted before awaiting.
+    AsyncTask< void > join() {
+        if (future_.valid()) { co_await std::move(future_); }
     }
     bool joinable() const { return future_.valid(); }
 
@@ -284,7 +290,8 @@ public:
     JoinHandle(JoinHandle const&) = delete;
     JoinHandle& operator=(JoinHandle const&) = delete;
 
-    void join() {
+    // Blocking thread join. AsyncTask<void> == void in sync mode, so ASYNC_AWAIT(fut.join()) reduces to this.
+    AsyncTask< void > join() {
         if (thread_.joinable()) { thread_.join(); }
     }
     bool joinable() const { return thread_.joinable(); }

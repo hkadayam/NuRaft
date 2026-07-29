@@ -74,7 +74,9 @@ snapshot_io_mgr::snapshot_io_mgr() : terminating_(false) {
 }
 
 snapshot_io_mgr::~snapshot_io_mgr() {
-    shutdown();
+    // Non-coroutine context: drive the shutdown() coroutine to completion via SYNC_BRIDGE (blockingWait). The IO
+    // worker is on io_executor_ (a dedicated thread), so blocking here never self-deadlocks.
+    SYNC_BRIDGE(shutdown());
 }
 
 bool snapshot_io_mgr::push(ptr<snapshot_io_mgr::io_queue_elem>& elem) {
@@ -139,13 +141,14 @@ bool snapshot_io_mgr::has_pending_request(raft_server* r, int srv_id) {
     return false;
 }
 
-void snapshot_io_mgr::shutdown() {
+AsyncTask< void > snapshot_io_mgr::shutdown() {
     terminating_ = true;
     io_thread_baton_.post();
     if (io_thread_future_.joinable()) {
-        io_thread_future_.join();
+        ASYNC_AWAIT(io_thread_future_.join());
     }
     io_executor_.join();
+    ASYNC_RETURN_VOID;
 }
 
 AsyncTask<void> snapshot_io_mgr::async_io_loop() {

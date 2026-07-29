@@ -559,7 +559,7 @@ AsyncTask<void> raft_server::shutdown() {
         commit_baton_.post();
     }
 
-    p_in("sent stop signal to the commit_loop coroutine.");
+    p_in("sent stop signal to the commit_loop.");
 
     // Cancel all scheduler tasks.
     // TODO: how do we guarantee all tasks are done?
@@ -567,18 +567,11 @@ AsyncTask<void> raft_server::shutdown() {
 
     p_in("cancelled all schedulers.");
 
-    // Wait until the commit_loop coroutine completes. The bool gives early progress; the SemiFuture::wait() then
-    // blocks until folly's executor has fully unwound the coroutine frame (closes the use-after-free window
-    // between commit_loop setting the bool and the executor releasing the task).
-    while (!commit_bg_stopped_) {
-        commit_baton_.post();
-        std::this_thread::yield();
-    }
-    if (commit_loop_future_.joinable()) {
-        commit_loop_future_.join();
-    }
+    // Await commit_loop's exit. stopping_ + commit_baton_ were set above (the Baton latches); join() suspends
+    // rather than blocking, so a shared single reactor can still run commit_loop to completion.
+    ASYNC_AWAIT(commit_loop_future_.join());
 
-    p_in("commit_loop coroutine stopped.");
+    p_in("commit_loop stopped.");
 
     drop_all_pending_commit_elems();
 
@@ -609,15 +602,10 @@ AsyncTask<void> raft_server::shutdown() {
     // commit_loop and append_entries_in_bg both coroutines on main_executor_; their termination is awaited via
     // commit_bg_stopped_ / append_bg_stopped_ signals plus the SemiFutures captured at start_server.
 
-    while (!append_bg_stopped_) {
-        bg_append_baton_.post();
-        std::this_thread::yield();
-    }
-    p_in("sent stop signal to background append coroutine.");
-
-    if (append_bg_future_.joinable()) {
-        append_bg_future_.join();
-    }
+    // Wake the background-append coroutine so it observes stopping_, then await its exit (join() suspends).
+    bg_append_baton_.post();
+    p_in("sent stop signal to the background append worker.");
+    ASYNC_AWAIT(append_bg_future_.join());
 
     {
         auto_lock(auto_fwd_reqs_lock_);
